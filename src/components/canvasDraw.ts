@@ -1,0 +1,328 @@
+import type { CoverageGrid, WallMaterial, WallSegment } from '../core/types';
+import type { DisplayMode } from '../state/studioState';
+
+export const FDTD_WIDTH = 256;
+export const FDTD_HEIGHT = 200;
+
+type Rgb = [number, number, number];
+
+const VERMILION: Rgb = [220, 38, 38];
+const AMBER: Rgb = [217, 119, 6];
+const EMERALD: Rgb = [5, 150, 105];
+
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
+function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+}
+
+export function heatColor(rssiDbm: number): Rgb {
+  if (rssiDbm <= -82) return VERMILION;
+  if (rssiDbm < -70) return mixRgb(VERMILION, AMBER, (rssiDbm + 82) / 12);
+  if (rssiDbm < -60) return mixRgb(AMBER, EMERALD, (rssiDbm + 70) / 10);
+  return EMERALD;
+}
+
+export function qualityColor(rssiDbm: number): string {
+  return rssiDbm >= -60 ? '#059669' : rssiDbm >= -70 ? '#D97706' : '#DC2626';
+}
+
+/**
+ * Calls the core composite renderer first, then grades its RGBA output onto the
+ * studio's physical RF palette (vermilion / amber / emerald + cyan wave crests).
+ * The core buffer stays in the mix, so wave and doorway-diffraction motion is
+ * still the FDTD field written by renderCompositeToRgba.
+ */
+export function gradeComposite(
+  rgba: Uint8ClampedArray, grid: CoverageGrid, field: Float32Array,
+  width: number, height: number, mode: DisplayMode, isDark: boolean,
+): void {
+  const cols = grid.cols;
+  const rows = grid.rows;
+  const crest: Rgb = isDark ? [56, 189, 248] : [2, 132, 199];
+  const trough: Rgb = isDark ? [10, 17, 27] : [16, 26, 42];
+  const waveBase: Rgb = isDark ? [9, 15, 24] : [15, 23, 42];
+  const depth = isDark ? 0.86 : 1;
+  const coreMix = 0.14;
+  for (let y = 0; y < height; y += 1) {
+    const row = Math.min(rows - 1, Math.floor((y + 0.5) * rows / height));
+    for (let x = 0; x < width; x += 1) {
+      const i = y * width + x;
+      const p = i * 4;
+      const coreR = rgba[p];
+      const coreG = rgba[p + 1];
+      const coreB = rgba[p + 2];
+      let tr: number;
+      let tg: number;
+      let tb: number;
+      if (mode === 'waves') {
+        const wave = clamp01(Math.abs(field[i] * 2.2));
+        const mix = wave >= 0 ? wave : wave * 0.35;
+        tr = waveBase[0] + (crest[0] - waveBase[0]) * mix;
+        tg = waveBase[1] + (crest[1] - waveBase[1]) * mix;
+        tb = waveBase[2] + (crest[2] - waveBase[2]) * mix;
+      } else {
+        const col = Math.min(cols - 1, Math.floor((x + 0.5) * cols / width));
+        const heat = heatColor(grid.rssiDbm[row * cols + col]);
+        tr = heat[0];
+        tg = heat[1];
+        tb = heat[2];
+        if (mode === 'hybrid') {
+          const signed = Math.max(-1, Math.min(1, field[i] * 2.2));
+          const mix = Math.min(0.5, Math.abs(signed) * 0.5);
+          const target = signed >= 0 ? crest : trough;
+          tr += (target[0] - tr) * mix;
+          tg += (target[1] - tg) * mix;
+          tb += (target[2] - tb) * mix;
+        }
+        tr *= depth;
+        tg *= depth;
+        tb *= depth;
+      }
+      rgba[p] = coreR * coreMix + tr * (1 - coreMix);
+      rgba[p + 1] = coreG * coreMix + tg * (1 - coreMix);
+      rgba[p + 2] = coreB * coreMix + tb * (1 - coreMix);
+      rgba[p + 3] = 255;
+    }
+  }
+}
+
+export interface WallStyle {
+  color: string;
+  glow: string;
+  width: number;
+}
+
+export function wallStyle(material: WallMaterial, isDark: boolean): WallStyle {
+  switch (material) {
+    case 'concrete_rcc':
+      return { color: '#1F2937', glow: 'rgba(31,41,55,0.25)', width: 5.5 };
+    case 'brick':
+      return { color: isDark ? '#C2703A' : '#B45309', glow: 'rgba(180,83,9,0.22)', width: 4.6 };
+    case 'plasterboard':
+      return { color: isDark ? '#8A98AB' : '#64748B', glow: 'rgba(100,116,139,0.2)', width: 3.2 };
+    case 'glass':
+      return {
+        color: isDark ? '#22D3EE' : '#0891B2',
+        glow: isDark ? 'rgba(34,211,238,0.22)' : 'rgba(8,145,178,0.18)',
+        width: 3,
+      };
+    case 'wood_door':
+      return { color: '#D97706', glow: 'rgba(217,119,6,0.22)', width: 4.2 };
+    case 'metal':
+      return { color: isDark ? '#7C8BA1' : '#334155', glow: 'rgba(51,65,85,0.22)', width: 5.2 };
+    default:
+      return { color: isDark ? '#64748B' : '#94A3B8', glow: 'transparent', width: 1.5 };
+  }
+}
+
+export function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  const radius = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+export function fitText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  let trimmed = text;
+  while (trimmed.length > 1 && ctx.measureText(`${trimmed}\u2026`).width > maxWidth) trimmed = trimmed.slice(0, -1);
+  return `${trimmed}\u2026`;
+}
+
+export function wallDisplayWidth(material: WallMaterial, isDark: boolean): number {
+  return wallStyle(material, isDark).width;
+}
+
+export function drawWall(
+  ctx: CanvasRenderingContext2D, wall: WallSegment, scale: number, isDark: boolean,
+): void {
+  const ax = wall.start.x * scale;
+  const ay = wall.start.y * scale;
+  const bx = wall.end.x * scale;
+  const by = wall.end.y * scale;
+  const style = wallStyle(wall.material, isDark);
+  const dx = bx - ax;
+  const dy = by - ay;
+  const length = Math.hypot(dx, dy) || 1;
+  const nx = -dy / length;
+  const ny = dx / length;
+  ctx.save();
+  ctx.lineCap = wall.material === 'open_doorway' ? 'butt' : 'round';
+  ctx.lineJoin = 'round';
+  if (wall.material === 'open_doorway') {
+    ctx.strokeStyle = style.color;
+    ctx.lineWidth = style.width;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(bx, by);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.lineWidth = 1.6;
+    const tick = 4.6;
+    for (const [px, py] of [[ax, ay], [bx, by]]) {
+      ctx.beginPath();
+      ctx.moveTo(px - nx * tick, py - ny * tick);
+      ctx.lineTo(px + nx * tick, py + ny * tick);
+      ctx.stroke();
+    }
+  } else if (wall.material === 'glass') {
+    ctx.strokeStyle = style.glow;
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(bx, by);
+    ctx.stroke();
+    ctx.strokeStyle = style.color;
+    ctx.lineWidth = 1.5;
+    for (const offset of [-1.7, 1.7]) {
+      ctx.beginPath();
+      ctx.moveTo(ax + nx * offset, ay + ny * offset);
+      ctx.lineTo(bx + nx * offset, by + ny * offset);
+      ctx.stroke();
+    }
+  } else {
+    // Light casing keeps dark masonry crisp over bright heatmap fills.
+    ctx.strokeStyle = isDark ? 'rgba(6,10,16,0.42)' : 'rgba(255,255,255,0.66)';
+    ctx.lineWidth = style.width + 2.2;
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(bx, by);
+    ctx.stroke();
+    ctx.strokeStyle = style.color;
+    ctx.lineWidth = style.width;
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(bx, by);
+    ctx.stroke();
+    if (wall.material === 'concrete_rcc') {
+      ctx.strokeStyle = isDark ? 'rgba(148,163,184,0.32)' : 'rgba(255,255,255,0.14)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+    }
+    if (wall.material === 'metal') {
+      ctx.strokeStyle = isDark ? 'rgba(8,12,18,0.55)' : 'rgba(255,255,255,0.35)';
+      ctx.lineWidth = 1.1;
+      const count = Math.max(2, Math.floor(length / 12));
+      for (let i = 1; i < count; i += 1) {
+        const t = i / count;
+        const cx = ax + dx * t;
+        const cy = ay + dy * t;
+        ctx.beginPath();
+        ctx.moveTo(cx - nx * 2.6 - dx / length * 1.6, cy - ny * 2.6 - dy / length * 1.6);
+        ctx.lineTo(cx + nx * 2.6 + dx / length * 1.6, cy + ny * 2.6 + dy / length * 1.6);
+        ctx.stroke();
+      }
+    }
+  }
+  ctx.restore();
+}
+
+export interface PuckOptions {
+  x: number; y: number; radius: number; kind: 'primary' | 'satellite'; label: string;
+  isDark: boolean; active: boolean; canvasWidth: number; canvasHeight: number;
+}
+
+export function drawPuck(ctx: CanvasRenderingContext2D, options: PuckOptions): void {
+  const { x, y, radius: r, kind, label, isDark, active, canvasWidth, canvasHeight } = options;
+  const ring = kind === 'primary' ? (isDark ? '#38BDF8' : '#0284C7') : (isDark ? '#F3F4F6' : '#111827');
+  const surface = isDark ? '#151C26' : '#FFFFFF';
+  const ink = isDark ? '#F3F4F6' : '#111827';
+  const scale = active ? 1.1 : 1;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+  ctx.beginPath();
+  ctx.arc(0, 2.5, r + 1.5, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(8,12,18,0.22)';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fillStyle = surface;
+  ctx.fill();
+  ctx.lineWidth = 2.6;
+  ctx.strokeStyle = ring;
+  ctx.stroke();
+  if (active) {
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 5, 0, Math.PI * 2);
+    ctx.setLineDash([3, 3]);
+    ctx.lineWidth = 1.3;
+    ctx.strokeStyle = isDark ? '#38BDF8' : '#0284C7';
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  // Wi-Fi arc glyph
+  ctx.strokeStyle = ink;
+  ctx.fillStyle = ink;
+  ctx.lineWidth = 1.7;
+  ctx.lineCap = 'round';
+  const baseY = r * 0.26;
+  for (let i = 1; i <= 3; i += 1) {
+    const arcR = i * r * 0.23;
+    ctx.beginPath();
+    ctx.arc(0, baseY, arcR, -Math.PI * 0.76, -Math.PI * 0.24);
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.arc(0, baseY, 1.55, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Label pill under the puck
+  ctx.save();
+  ctx.font = '600 10px Inter, ui-sans-serif, sans-serif';
+  const textWidth = ctx.measureText(label).width;
+  const pillW = textWidth + 12;
+  const pillH = 17;
+  let pillX = x - pillW / 2;
+  pillX = Math.max(3, Math.min(canvasWidth - pillW - 3, pillX));
+  let pillY = y + r * scale + 6;
+  if (pillY + pillH > canvasHeight - 3) pillY = y - r * scale - pillH - 6;
+  roundRect(ctx, pillX, pillY, pillW, pillH, 4);
+  ctx.fillStyle = active ? ink : (isDark ? 'rgba(21,28,38,0.95)' : 'rgba(255,255,255,0.95)');
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = active ? ink : (isDark ? '#263242' : '#D0D7E2');
+  ctx.stroke();
+  ctx.fillStyle = active ? (isDark ? '#0E131A' : '#FFFFFF') : ink;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, pillX + pillW / 2, pillY + pillH / 2 + 0.5);
+  ctx.restore();
+}
+
+export function drawLabelPill(
+  ctx: CanvasRenderingContext2D, text: string, x: number, y: number, isDark: boolean,
+  canvasWidth: number, canvasHeight: number, fontSize = 10.5,
+): void {
+  ctx.save();
+  ctx.font = `600 ${fontSize}px Inter, ui-sans-serif, sans-serif`;
+  const pillW = Math.min(canvasWidth - 6, ctx.measureText(text).width + 14);
+  const pillH = 20;
+  let px = x - pillW / 2;
+  px = Math.max(3, Math.min(canvasWidth - pillW - 3, px));
+  let py = y - pillH / 2;
+  py = Math.max(3, Math.min(canvasHeight - pillH - 3, py));
+  roundRect(ctx, px, py, pillW, pillH, 5);
+  ctx.fillStyle = isDark ? 'rgba(21,28,38,0.96)' : 'rgba(255,255,255,0.97)';
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = isDark ? '#263242' : '#D0D7E2';
+  ctx.stroke();
+  ctx.fillStyle = isDark ? '#F3F4F6' : '#111827';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(fitText(ctx, text, pillW - 10), px + pillW / 2, py + pillH / 2 + 0.5);
+  ctx.restore();
+}

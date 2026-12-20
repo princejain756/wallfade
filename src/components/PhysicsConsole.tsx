@@ -9,6 +9,7 @@ import { qualityColor } from './canvasDraw';
 
 export interface PhysicsConsoleProps {
   floorplan: Floorplan;
+  isDark: boolean;
   open: boolean;
   onToggle: () => void;
   consoleRay: ServingRay;
@@ -21,26 +22,26 @@ export interface PhysicsConsoleProps {
   onCalibrationChange: (roomId: string, raw: string) => void;
 }
 
-function deltaTone(absDelta: number): { color: string; label: string } {
-  if (absDelta <= 3) return { color: '#059669', label: 'Within ±3 dB' };
-  if (absDelta <= 6) return { color: '#D97706', label: 'Drifting 3 to 6 dB' };
-  return { color: '#DC2626', label: 'Off by more than 6 dB' };
+function deltaTone(absDelta: number, isDark: boolean): { color: string; label: string } {
+  if (absDelta <= 3) return { color: isDark ? '#34D399' : '#059669', label: 'Within ±3 dB' };
+  if (absDelta <= 6) return { color: isDark ? '#FBBF24' : '#D97706', label: 'Drifting 3 to 6 dB' };
+  return { color: isDark ? '#F87171' : '#DC2626', label: 'Off by more than 6 dB' };
 }
 
 export function PhysicsConsole({
-  floorplan, open, onToggle, consoleRay, raySource, targetRoomName, selectedRoomId, predictedDbm,
+  floorplan, isDark, open, onToggle, consoleRay, raySource, targetRoomName, selectedRoomId, predictedDbm,
   calibrationByRoom, onSelectRoom, onCalibrationChange,
 }: PhysicsConsoleProps) {
   const budget = consoleRay.budget;
   const wallById = new Map<string, WallSegment>(floorplan.walls.map((wall) => [wall.id, wall]));
   const quality = rssiToQuality(budget.finalRssiDbm);
-  const accent = qualityColor(budget.finalRssiDbm);
+  const accent = qualityColor(budget.finalRssiDbm, isDark);
   const nodeLabel = consoleRay.nodeId === 'satellite' ? 'Node 2 · Mesh' : 'Node 1 · Router';
   const rawCalibration = calibrationByRoom[selectedRoomId] ?? '';
   const measured = parseCalibration(rawCalibration);
   const residual = measured === null ? null : calibrationResidual(predictedDbm, measured);
   const invalidCalibration = rawCalibration.trim() !== '' && measured === null;
-  const tone = residual ? deltaTone(Math.abs(residual.deltaDb)) : null;
+  const tone = residual ? deltaTone(Math.abs(residual.deltaDb), isDark) : null;
   const backhaulCapped = consoleRay.deliveredMbps < budget.estimatedMbps - 0.5;
 
   return (

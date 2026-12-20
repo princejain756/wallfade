@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { QUALITY_LEGEND, gradeComposite, heatColor } from '../src/components/canvasDraw';
+import { QUALITY_LEGEND, gradeComposite, heatColor, qualityColor } from '../src/components/canvasDraw';
 import { buildRfReportMarkdown, reportFileName } from '../src/core/reportExport';
 import { getPreset } from '../src/core/presets';
 import {
@@ -338,5 +338,14 @@ describe('RF color bands and bilinear gradeComposite', () => {
     expect(trough[1]).toBeLessThan(calm[1] - 15);
     const ridge = pixel(hybrid, width, 2, 0);
     expect(ridge[2]).toBeGreaterThanOrEqual(crest[2]);
+  });
+
+  it('uses high-contrast dark-mode quality colors and separates amber-to-orange weak signals', () => {
+    expect(qualityColor(-55, true)).toBe('#6EE7B7');
+    expect(qualityColor(-85, true)).toBe('#F87171');
+    const nearFair = heatColor(-71);
+    const nearDead = heatColor(-79);
+    expect(nearFair[1]).toBeGreaterThan(145);
+    expect(nearDead[1]).toBeLessThan(120);
   });
 });

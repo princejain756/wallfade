@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { Box, Compass, Layers, Orbit } from 'lucide-react';
+import { Armchair, Box, Compass, Layers, Orbit } from 'lucide-react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FdtdWaveEngine, renderCompositeToRgba } from '../core/fdtdWave';
+import { getFurnitureForPreset, type FurnitureAssetKey } from '../core/furnitureLayout';
 import type { RoomMetric } from '../core/optimizer';
 import { computeBackhaulBeam, computeWallTransforms, WALL_HEIGHT_CUTAWAY, WALL_HEIGHT_FULL, type WallHeightMode } from '../core/scene3d';
-import type { CoverageGrid, Floorplan, FreqBandGhz, Point2D, RouterNode } from '../core/types';
+import type { BackhaulStatus, CoverageGrid, Floorplan, FreqBandGhz, Point2D, RouterNode, WallMaterial } from '../core/types';
 import { formatDbm, type DisplayMode, type MeshBackhaulInfo } from '../state/studioState';
 import { FDTD_HEIGHT, FDTD_WIDTH, gradeComposite, QUALITY_LEGEND, qualityColor } from './canvasDraw';
 
@@ -19,12 +23,20 @@ export interface Apartment3DViewProps {
   playing: boolean;
   isDark: boolean;
   backhaul: MeshBackhaulInfo | null;
+  onMoveNode?: (nodeId: 'primary' | 'satellite', position: Point2D) => void;
   onSwitchTo2D: () => void;
 }
 
 interface HaloEntry {
   mesh: THREE.Mesh;
   phase: number;
+}
+
+interface PulseBead {
+  mesh: THREE.Mesh;
+  curve: THREE.QuadraticBezierCurve3;
+  offset: number;
+  speed: number;
 }
 
 interface CameraTween {
@@ -36,29 +48,208 @@ interface CameraTween {
   duration: number;
 }
 
-function isoView(plan: Floorplan): { pos: THREE.Vector3; target: THREE.Vector3 } {
+const BACKHAUL_ARC_COLOR: Readonly<Record<BackhaulStatus, string>> = {
+  healthy: '#38BDF8',
+  degraded: '#F59E0B',
+  choked: '#F43F5E',
+};
+
+const modelPromiseCache = new Map<FurnitureAssetKey, Promise<THREE.Group | null>>();
+let sharedGltfLoader: GLTFLoader | null = null;
+
+function getGltfLoader(): GLTFLoader {
+  if (!sharedGltfLoader) {
+    const draco = new DRACOLoader();
+    draco.setDecoderPath('/draco/');
+    const loader = new GLTFLoader();
+    loader.setDRACOLoader(draco);
+    sharedGltfLoader = loader;
+  }
+  return sharedGltfLoader;
+}
+
+function loadModelTemplate(asset: FurnitureAssetKey): Promise<THREE.Group | null> {
+  const existing = modelPromiseCache.get(asset);
+  if (existing) return existing;
+  const promise = new Promise<THREE.Group | null>((resolve) => {
+    try {
+      getGltfLoader().load(
+        `/models/${asset}.glb`,
+        (gltf) => {
+          const root = gltf.scene;
+          root.traverse((child) => {
+            const mesh = child as THREE.Mesh;
+            if (mesh.isMesh) {
+              mesh.castShadow = true;
+              mesh.receiveShadow = true;
+            }
+          });
+          resolve(root);
+        },
+        undefined,
+        () => resolve(null),
+      );
+    } catch {
+      resolve(null);
+    }
+  });
+  modelPromiseCache.set(asset, promise);
+  return promise;
+}
+
+function createOakFloorTexture(isDark: boolean, widthM: number, heightM: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = isDark ? '#252E3C' : '#C8A984';
+    ctx.fillRect(0, 0, 512, 512);
+    const planks = 8;
+    const plankH = 512 / planks;
+    for (let row = 0; row < planks; row += 1) {
+      const y = row * plankH;
+      const toneShift = ((row * 37) % 13) - 6;
+      if (isDark) {
+        ctx.fillStyle = `rgb(${37 + toneShift}, ${46 + toneShift}, ${60 + toneShift})`;
+      } else {
+        ctx.fillStyle = `rgb(${202 + toneShift}, ${172 + toneShift}, ${136 + toneShift})`;
+      }
+      ctx.fillRect(0, y, 512, plankH - 1.5);
+      // Crisp warm wood grain lines
+      ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.045)' : 'rgba(92,64,36,0.12)';
+      ctx.lineWidth = 1.2;
+      for (let g = 1; g < 4; g += 1) {
+        const gy = y + (plankH * g) / 4;
+        ctx.beginPath();
+        ctx.moveTo(0, gy);
+        ctx.bezierCurveTo(170, gy + ((row % 2) ? 2.5 : -2.5), 340, gy + ((row % 2) ? -2.5 : 2.5), 512, gy);
+        ctx.stroke();
+      }
+      // Plank seam
+      ctx.fillStyle = isDark ? 'rgba(8,12,20,0.6)' : 'rgba(92,64,36,0.28)';
+      ctx.fillRect(0, y + plankH - 1.5, 512, 1.5);
+      const jointX = ((row * 193) + 84) % 512;
+      ctx.fillRect(jointX, y, 2, plankH);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(Math.max(1, widthM / 2.2), Math.max(1, heightM / 2.2));
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function architecturalWallPalette(material: WallMaterial, isDark: boolean): { color: string; cap: string; opacity: number; roughness: number; metalness: number } {
+  switch (material) {
+    case 'concrete_rcc':
+      return {
+        color: isDark ? '#2A3444' : '#F1F3F6',
+        cap: isDark ? '#64748B' : '#1E293B',
+        opacity: 1,
+        roughness: 0.88,
+        metalness: 0.02,
+      };
+    case 'brick':
+      return {
+        color: isDark ? '#9A5434' : '#B86B43',
+        cap: isDark ? '#C27E58' : '#7C3E24',
+        opacity: 1,
+        roughness: 0.9,
+        metalness: 0.01,
+      };
+    case 'plasterboard':
+      return {
+        color: isDark ? '#334155' : '#F5F6F8',
+        cap: isDark ? '#64748B' : '#94A3B8',
+        opacity: 1,
+        roughness: 0.92,
+        metalness: 0.01,
+      };
+    case 'wood_door':
+      return {
+        color: isDark ? '#9A6839' : '#B47B46',
+        cap: isDark ? '#C69663' : '#7C4F28',
+        opacity: 1,
+        roughness: 0.62,
+        metalness: 0.04,
+      };
+    case 'glass':
+      return {
+        color: isDark ? '#38BDF8' : '#7DD3FC',
+        cap: isDark ? '#BAE6FD' : '#38BDF8',
+        opacity: 0.34,
+        roughness: 0.1,
+        metalness: 0.08,
+      };
+    case 'metal':
+      return {
+        color: isDark ? '#64748B' : '#64748B',
+        cap: isDark ? '#CBD5E1' : '#CBD5E1',
+        opacity: 1,
+        roughness: 0.34,
+        metalness: 0.58,
+      };
+    default:
+      return {
+        color: isDark ? '#64748B' : '#CBD5E1',
+        cap: isDark ? '#64748B' : '#CBD5E1',
+        opacity: 0.22,
+        roughness: 0.78,
+        metalness: 0.05,
+      };
+  }
+}
+
+function aspectDistScale(aspect: number): number {
+  return aspect < 1.1 ? Math.min(2.95, 2.15 / Math.max(aspect, 0.5)) : 1;
+}
+
+function isoView(plan: Floorplan, aspect = 1.4): { pos: THREE.Vector3; target: THREE.Vector3 } {
   const span = Math.max(plan.widthM, plan.heightM);
+  const target = new THREE.Vector3(plan.widthM / 2, 0.35, plan.heightM / 2);
+  const baseOffset = new THREE.Vector3(plan.widthM * 0.62, span * 1.24, plan.heightM * 1.82).sub(target);
   return {
-    pos: new THREE.Vector3(plan.widthM * 0.62, span * 1.28, plan.heightM * 1.85),
-    target: new THREE.Vector3(plan.widthM / 2, 0.35, plan.heightM / 2),
+    pos: target.clone().add(baseOffset.multiplyScalar(aspectDistScale(aspect))),
+    target,
   };
 }
 
-function topView(plan: Floorplan): { pos: THREE.Vector3; target: THREE.Vector3 } {
+function topView(plan: Floorplan, aspect = 1.4): { pos: THREE.Vector3; target: THREE.Vector3 } {
   const span = Math.max(plan.widthM, plan.heightM);
+  const target = new THREE.Vector3(plan.widthM / 2, 0, plan.heightM / 2);
+  const baseOffset = new THREE.Vector3(plan.widthM / 2, span * 1.72, plan.heightM / 2 + span * 0.42).sub(target);
   return {
-    pos: new THREE.Vector3(plan.widthM / 2, span * 1.72, plan.heightM / 2 + span * 0.42),
-    target: new THREE.Vector3(plan.widthM / 2, 0, plan.heightM / 2),
+    pos: target.clone().add(baseOffset.multiplyScalar(aspectDistScale(aspect))),
+    target,
   };
 }
 
 function disposeObject(root: THREE.Object3D): void {
   root.traverse((child) => {
     const mesh = child as THREE.Mesh;
+    if (mesh.userData?.sharedAsset) return;
     if (mesh.geometry) mesh.geometry.dispose();
     const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
-    if (Array.isArray(material)) material.forEach((entry) => entry.dispose());
-    else if (material) material.dispose();
+    if (Array.isArray(material)) {
+      material.forEach((entry) => {
+        const std = entry as THREE.MeshStandardMaterial;
+        if (std.map?.userData?.ownedByScene) std.map.dispose();
+        entry.dispose();
+      });
+    } else if (material) {
+      const std = material as THREE.MeshStandardMaterial;
+      if (std.map?.userData?.ownedByScene) std.map.dispose();
+      material.dispose();
+    }
+  });
+}
+
+function markSharedAsset(obj: THREE.Object3D): void {
+  obj.traverse((child) => {
+    child.userData.sharedAsset = true;
   });
 }
 
@@ -73,6 +264,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
 
   const [wallMode, setWallMode] = useState<WallHeightMode>('cutaway');
   const [autoOrbit, setAutoOrbit] = useState(false);
+  const [showFurniture, setShowFurniture] = useState(true);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [cameraPreset, setCameraPreset] = useState<'iso' | 'top'>('iso');
 
@@ -80,6 +272,8 @@ export function Apartment3DView(props: Apartment3DViewProps) {
   wallModeRef.current = wallMode;
   const autoOrbitRef = useRef(false);
   autoOrbitRef.current = autoOrbit;
+  const showFurnitureRef = useRef(true);
+  showFurnitureRef.current = showFurniture;
   const cameraPresetRef = useRef<'iso' | 'top'>('iso');
   cameraPresetRef.current = cameraPreset;
 
@@ -91,7 +285,6 @@ export function Apartment3DView(props: Apartment3DViewProps) {
     setAutoOrbit: () => {},
   });
 
-  // Latest FDTD engine, 100% consistent with the 2D studio physics.
   useEffect(() => {
     engineRef.current = new FdtdWaveEngine(props.floorplan, props.nodes, props.band);
     rebuildRef.current = true;
@@ -100,7 +293,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
 
   useEffect(() => {
     rebuildRef.current = true;
-  }, [props.floorplan, props.displayCoverage, props.displayMode, props.isDark, props.backhaul, wallMode]);
+  }, [props.floorplan, props.displayCoverage, props.displayMode, props.isDark, props.backhaul, wallMode, showFurniture]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -124,6 +317,10 @@ export function Apartment3DView(props: Apartment3DViewProps) {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(size.w, size.h, false);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = props.isDark ? 1.06 : 1.0;
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
@@ -131,11 +328,14 @@ export function Apartment3DView(props: Apartment3DViewProps) {
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const benchColor = props.isDark ? 0x0e131a : 0xeceff4;
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    scene.environment = envTarget.texture;
+    const benchColor = props.isDark ? 0x0d121a : 0xe9edf2;
     scene.background = new THREE.Color(benchColor);
 
-    const camera = new THREE.PerspectiveCamera(38, size.w / size.h, 0.1, 240);
-    const initialIso = isoView(props.floorplan);
+    const camera = new THREE.PerspectiveCamera(size.w / size.h < 1 ? 54 : 38, size.w / size.h, 0.1, 240);
+    const initialIso = isoView(props.floorplan, size.w / size.h);
     camera.position.copy(initialIso.pos);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -147,26 +347,46 @@ export function Apartment3DView(props: Apartment3DViewProps) {
     controls.target.copy(initialIso.target);
     controls.update();
 
+    let userMoved = false;
     let camTween: CameraTween | null = null;
-    const onControlStart = () => { camTween = null; };
+    const onControlStart = () => {
+      userMoved = true;
+      camTween = null;
+    };
     controls.addEventListener('start', onControlStart);
 
-    const hemi = new THREE.HemisphereLight(0xffffff, props.isDark ? 0x1b2432 : 0x9aa7b8, 1.35);
+    const hemi = new THREE.HemisphereLight(0xffffff, props.isDark ? 0x1e293b : 0xb8b0a4, props.isDark ? 0.95 : 1.15);
     scene.add(hemi);
-    const sun = new THREE.DirectionalLight(0xffffff, 2.1);
-    sun.position.set(props.floorplan.widthM * 0.2, 16, props.floorplan.heightM * 1.5);
+
+    const span = Math.max(props.floorplan.widthM, props.floorplan.heightM);
+    const sun = new THREE.DirectionalLight(props.isDark ? 0xdbeafe : 0xfff8ee, props.isDark ? 1.65 : 2.15);
+    sun.position.set(props.floorplan.widthM * 0.18, 17, props.floorplan.heightM * 1.45);
     sun.target.position.set(props.floorplan.widthM / 2, 0, props.floorplan.heightM / 2);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.near = 2;
+    sun.shadow.camera.far = 48;
+    sun.shadow.camera.left = -span * 0.95;
+    sun.shadow.camera.right = span * 0.95;
+    sun.shadow.camera.top = span * 0.95;
+    sun.shadow.camera.bottom = -span * 0.95;
+    sun.shadow.bias = -0.0004;
+    sun.shadow.normalBias = 0.025;
     scene.add(sun);
     scene.add(sun.target);
-    const fill = new THREE.DirectionalLight(props.isDark ? 0x93c5fd : 0xffffff, 0.55);
-    fill.position.set(-props.floorplan.widthM * 0.6, 8, -props.floorplan.heightM * 0.6);
+
+    const fill = new THREE.DirectionalLight(props.isDark ? 0x7dd3fc : 0xe2e8f0, props.isDark ? 0.55 : 0.45);
+    fill.position.set(-props.floorplan.widthM * 0.55, 9, -props.floorplan.heightM * 0.55);
     scene.add(fill);
 
-    // Heatmap canvas texture, re-rendered from the live FDTD field every frame.
     const textureCanvas = document.createElement('canvas');
     textureCanvas.width = FDTD_WIDTH;
     textureCanvas.height = FDTD_HEIGHT;
     const textureCtx = textureCanvas.getContext('2d');
+    const rawHeatCanvas = document.createElement('canvas');
+    rawHeatCanvas.width = FDTD_WIDTH;
+    rawHeatCanvas.height = FDTD_HEIGHT;
+    const rawHeatCtx = rawHeatCanvas.getContext('2d');
     const heatTexture = new THREE.CanvasTexture(textureCanvas);
     heatTexture.colorSpace = THREE.SRGBColorSpace;
     heatTexture.minFilter = THREE.LinearFilter;
@@ -175,27 +395,38 @@ export function Apartment3DView(props: Apartment3DViewProps) {
     heatTexture.wrapS = THREE.ClampToEdgeWrapping;
     heatTexture.wrapT = THREE.ClampToEdgeWrapping;
 
-    let textureImage: ImageData | null = textureCtx
-      ? textureCtx.createImageData(FDTD_WIDTH, FDTD_HEIGHT)
+    let textureImage: ImageData | null = rawHeatCtx
+      ? rawHeatCtx.createImageData(FDTD_WIDTH, FDTD_HEIGHT)
       : null;
 
     const paintHeatTexture = () => {
       const engine = engineRef.current;
       const { displayCoverage, displayMode, isDark } = latestRef.current;
-      if (!textureCtx || !textureImage || !engine) return;
+      if (!textureCtx || !rawHeatCtx || !textureImage || !engine) return;
       renderCompositeToRgba(textureImage.data, displayCoverage, {
         mode: displayMode, width: FDTD_WIDTH, height: FDTD_HEIGHT, field: engine.field, waveGain: 2.2,
       });
       gradeComposite(textureImage.data, displayCoverage, engine.field, FDTD_WIDTH, FDTD_HEIGHT, displayMode, isDark);
-      textureCtx.putImageData(textureImage, 0, 0);
+      rawHeatCtx.putImageData(textureImage, 0, 0);
+      // Soft anti-aliasing pass kills diagonal RF grid staircase artifacts cleanly.
+      textureCtx.clearRect(0, 0, FDTD_WIDTH, FDTD_HEIGHT);
+      textureCtx.filter = displayMode === 'waves' ? 'none' : 'blur(4.5px)';
+      textureCtx.drawImage(rawHeatCanvas, 0, 0, FDTD_WIDTH, FDTD_HEIGHT);
+      textureCtx.filter = 'none';
       heatTexture.needsUpdate = true;
     };
 
+    let disposed = false;
     let world = new THREE.Group();
     scene.add(world);
     let halos: HaloEntry[] = [];
+    let pulseBeads: PulseBead[] = [];
+    let socketMeshes: THREE.Mesh[] = [];
+    let buildToken = 0;
 
     const rebuildWorld = () => {
+      buildToken += 1;
+      const thisToken = buildToken;
       const current = latestRef.current;
       const plan = current.floorplan;
       const dark = current.isDark;
@@ -204,50 +435,72 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       world = new THREE.Group();
       scene.add(world);
       halos = [];
+      pulseBeads = [];
+      socketMeshes = [];
 
-      scene.background = new THREE.Color(dark ? 0x0e131a : 0xeceff4);
-      hemi.groundColor.set(dark ? 0x1b2432 : 0x9aa7b8);
-      fill.color.set(dark ? 0x93c5fd : 0xffffff);
-      scene.fog = new THREE.Fog(dark ? 0x0e131a : 0xeceff4, Math.max(plan.widthM, plan.heightM) * 3.2, Math.max(plan.widthM, plan.heightM) * 7.5);
+      renderer.toneMappingExposure = dark ? 1.06 : 1.0;
+      scene.background = new THREE.Color(dark ? 0x0d121a : 0xe9edf2);
+      hemi.groundColor.set(dark ? 0x1e293b : 0xb8b0a4);
+      hemi.intensity = dark ? 0.95 : 1.15;
+      sun.color.set(dark ? 0xdbeafe : 0xfff8ee);
+      sun.intensity = dark ? 1.65 : 2.15;
+      fill.color.set(dark ? 0x7dd3fc : 0xe2e8f0);
+      scene.fog = new THREE.Fog(dark ? 0x0d121a : 0xe9edf2, Math.max(plan.widthM, plan.heightM) * 3.4, Math.max(plan.widthM, plan.heightM) * 8.0);
 
-      // Studio plinth + clean architectural floor slab.
+      // Architectural studio plinth.
       const plinth = new THREE.Mesh(
-        new THREE.BoxGeometry(plan.widthM + 0.9, 0.12, plan.heightM + 0.9),
-        new THREE.MeshStandardMaterial({ color: dark ? 0x0b1118 : 0xcbd3df, roughness: 0.92, metalness: 0.02 }),
+        new THREE.BoxGeometry(plan.widthM + 0.85, 0.14, plan.heightM + 0.85),
+        new THREE.MeshStandardMaterial({ color: dark ? 0x0b1017 : 0xd5dbe3, roughness: 0.9, metalness: 0.02 }),
       );
-      plinth.position.set(plan.widthM / 2, -0.2, plan.heightM / 2);
+      plinth.position.set(plan.widthM / 2, -0.22, plan.heightM / 2);
+      plinth.receiveShadow = true;
       world.add(plinth);
 
+      // Procedural oak plank floor slab receiving crisp architectural shadows.
+      const oakTex = createOakFloorTexture(dark, plan.widthM, plan.heightM);
+      oakTex.userData.ownedByScene = true;
       const slab = new THREE.Mesh(
-        new THREE.BoxGeometry(plan.widthM, 0.14, plan.heightM),
-        new THREE.MeshStandardMaterial({ color: dark ? 0x18212d : 0xe9edf3, roughness: 0.9, metalness: 0.03 }),
+        new THREE.BoxGeometry(plan.widthM, 0.15, plan.heightM),
+        new THREE.MeshStandardMaterial({ map: oakTex, roughness: 0.78, metalness: 0.04 }),
       );
-      slab.position.set(plan.widthM / 2, -0.07, plan.heightM / 2);
+      slab.position.set(plan.widthM / 2, -0.075, plan.heightM / 2);
+      slab.receiveShadow = true;
       world.add(slab);
 
-      // Heatmap plane: plane local +y -> world -z, so canvas row 0 (plan y = 0) sits at north.
+      // Translucent calibrated RF plane draped lightly above warm oak planks + soft shadows.
+      const heatOpacity = current.displayMode === 'waves' ? 0.84 : (dark ? 0.42 : 0.36);
       const heatPlane = new THREE.Mesh(
         new THREE.PlaneGeometry(plan.widthM, plan.heightM),
-        new THREE.MeshBasicMaterial({ map: heatTexture, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
+        new THREE.MeshBasicMaterial({
+          map: heatTexture,
+          transparent: true,
+          opacity: heatOpacity,
+          depthWrite: false,
+          toneMapped: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        }),
       );
       heatPlane.rotation.x = -Math.PI / 2;
-      heatPlane.position.set(plan.widthM / 2, 0.008, plan.heightM / 2);
+      heatPlane.position.set(plan.widthM / 2, 0.012, plan.heightM / 2);
       world.add(heatPlane);
 
-      // Matte extruded cutaway walls with contrasting section caps.
+      // Architectural cutaway walls with crisp dark slate section caps.
       for (const wall of computeWallTransforms(plan.walls, wallModeRef.current)) {
+        const pal = architecturalWallPalette(wall.material, dark);
         const height = Math.max(0.02, wall.heightM);
         const material = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(wall.colorHex),
-          roughness: wall.isMetal ? 0.34 : wall.material === 'glass' ? 0.12 : 0.84,
-          metalness: wall.isMetal ? 0.86 : wall.material === 'glass' ? 0.08 : 0,
-          transparent: wall.opacity < 1,
-          opacity: wall.opacity,
-          depthWrite: wall.opacity >= 1,
+          color: new THREE.Color(pal.color),
+          roughness: pal.roughness,
+          metalness: pal.metalness,
+          transparent: pal.opacity < 1,
+          opacity: pal.opacity,
+          depthWrite: pal.opacity >= 1,
         });
         if (wall.material === 'glass') {
-          material.emissive = new THREE.Color('#0e7490');
-          material.emissiveIntensity = dark ? 0.35 : 0.12;
+          material.emissive = new THREE.Color(dark ? '#0ea5e9' : '#38bdf8');
+          material.emissiveIntensity = dark ? 0.22 : 0.08;
         }
         const body = new THREE.Mesh(
           new THREE.BoxGeometry(Math.max(0.02, wall.lengthM), height, Math.max(0.02, wall.thicknessM)),
@@ -255,123 +508,195 @@ export function Apartment3DView(props: Apartment3DViewProps) {
         );
         body.position.set(wall.centerX, height / 2, wall.centerZ);
         body.rotation.y = wall.yawRad;
+        body.castShadow = !wall.isDoorway && pal.opacity >= 1;
+        body.receiveShadow = !wall.isDoorway;
         world.add(body);
 
         if (!wall.isDoorway) {
           const cap = new THREE.Mesh(
-            new THREE.BoxGeometry(wall.lengthM + 0.012, 0.045, wall.thicknessM + 0.014),
+            new THREE.BoxGeometry(wall.lengthM + 0.014, 0.04, wall.thicknessM + 0.016),
             new THREE.MeshStandardMaterial({
-              color: new THREE.Color(wall.topCapHex),
-              roughness: 0.52,
-              metalness: wall.isMetal ? 0.7 : 0.06,
+              color: new THREE.Color(pal.cap),
+              roughness: wall.isMetal ? 0.36 : 0.56,
+              metalness: wall.isMetal ? 0.55 : 0.08,
               transparent: wall.material === 'glass',
-              opacity: wall.material === 'glass' ? 0.85 : 1,
+              opacity: wall.material === 'glass' ? 0.72 : 1,
             }),
           );
-          cap.position.set(wall.centerX, wall.heightM + 0.0225, wall.centerZ);
+          cap.position.set(wall.centerX, wall.heightM + 0.02, wall.centerZ);
           cap.rotation.y = wall.yawRad;
+          cap.receiveShadow = true;
           world.add(cap);
+
+          if (wall.material === 'wood_door') {
+            const handle = new THREE.Mesh(
+              new THREE.SphereGeometry(0.028, 10, 8),
+              new THREE.MeshStandardMaterial({ color: 0xcab07a, roughness: 0.28, metalness: 0.8 }),
+            );
+            handle.position.set(wall.centerX + wall.lengthM * 0.25, Math.min(0.95, height * 0.65), wall.centerZ + wall.thicknessM * 0.55);
+            world.add(handle);
+          }
         }
       }
 
-      // Glowing router + mesh satellite beacons.
+      // Clickable 3D powered wall socket markers.
+      for (const socket of plan.sockets) {
+        const disc = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.14, 0.14, 0.028, 20),
+          new THREE.MeshStandardMaterial({
+            color: dark ? 0x1e293b : 0xffffff,
+            roughness: 0.45,
+            metalness: 0.15,
+            emissive: new THREE.Color('#38bdf8'),
+            emissiveIntensity: dark ? 0.2 : 0.06,
+          }),
+        );
+        disc.position.set(socket.position.x, 0.026, socket.position.y);
+        disc.userData.socketPos = socket.position;
+        world.add(disc);
+        socketMeshes.push(disc);
+
+        const dot = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.045, 0.045, 0.032, 14),
+          new THREE.MeshStandardMaterial({ color: dark ? 0x38bdf8 : 0x0284c7, roughness: 0.3, metalness: 0.3 }),
+        );
+        dot.position.set(socket.position.x, 0.028, socket.position.y);
+        world.add(dot);
+      }
+
+      // Real Meshy PBR furniture models mounted cleanly inside each room.
+      if (showFurnitureRef.current) {
+        const furnitureGroup = new THREE.Group();
+        world.add(furnitureGroup);
+        for (const item of getFurnitureForPreset(plan.id)) {
+          void loadModelTemplate(item.asset).then((template) => {
+            if (!template || disposed || thisToken !== buildToken) return;
+            const clone = template.clone(true);
+            markSharedAsset(clone);
+            clone.position.set(item.x, 0.006, item.z);
+            clone.rotation.y = item.rotY;
+            if (item.scale) clone.scale.setScalar(item.scale);
+            furnitureGroup.add(clone);
+          });
+        }
+      }
+
+      // Sleek Wi-Fi 6E router tower (Meshy PBR asset with clean monolith fallback) + pulsing ice-cyan rings.
       for (const node of current.nodes) {
         const isPrimary = node.id !== 'satellite';
-        const accent = new THREE.Color(isPrimary ? (dark ? '#38bdf8' : '#0284c7') : '#059669');
+        const accent = new THREE.Color(isPrimary ? '#38bdf8' : '#2dd4bf');
         const x = node.position.x;
         const z = node.position.y;
 
-        const base = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.2, 0.25, 0.07, 28),
-          new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.48, metalness: 0.4 }),
+        const nodeHolder = new THREE.Group();
+        nodeHolder.position.set(x, 0.01, z);
+        world.add(nodeHolder);
+
+        const fallback = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.11, 0.145, 0.34, 28),
+          new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.28, metalness: 0.12 }),
         );
-        base.position.set(x, 0.035, z);
-        world.add(base);
+        fallback.position.y = 0.17;
+        fallback.castShadow = true;
+        nodeHolder.add(fallback);
 
-        const body = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.125, 0.155, 0.18, 28),
-          new THREE.MeshStandardMaterial({
-            color: 0xf8fafc, roughness: 0.32, metalness: 0.18, emissive: accent, emissiveIntensity: 0.32,
-          }),
-        );
-        body.position.set(x, 0.16, z);
-        world.add(body);
-
-        const collar = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.135, 0.135, 0.03, 28),
-          new THREE.MeshStandardMaterial({ color: accent, emissive: accent, emissiveIntensity: 0.8, roughness: 0.3, metalness: 0.2 }),
-        );
-        collar.position.set(x, 0.262, z);
-        world.add(collar);
-
-        for (const dx of [-0.07, 0.07]) {
-          const antenna = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.013, 0.013, 0.4, 12),
-            new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.55 }),
-          );
-          antenna.position.set(x + dx, 0.46, z - 0.02);
-          antenna.rotation.x = -0.12;
-          world.add(antenna);
-
-          const tip = new THREE.Mesh(
-            new THREE.SphereGeometry(0.026, 14, 10),
-            new THREE.MeshBasicMaterial({ color: accent, toneMapped: false }),
-          );
-          tip.position.set(x + dx, 0.662, z - 0.044);
-          world.add(tip);
-        }
+        void loadModelTemplate('router_wifi6e').then((template) => {
+          if (!template || disposed || thisToken !== buildToken) return;
+          nodeHolder.remove(fallback);
+          const clone = template.clone(true);
+          markSharedAsset(clone);
+          nodeHolder.add(clone);
+        });
 
         const halo = new THREE.Mesh(
-          new THREE.RingGeometry(0.3, 0.38, 48),
+          new THREE.RingGeometry(0.24, 0.31, 48),
           new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }),
         );
         halo.rotation.x = -Math.PI / 2;
-        halo.position.set(x, 0.02, z);
+        halo.position.set(x, 0.022, z);
         world.add(halo);
         halos.push({ mesh: halo, phase: isPrimary ? 0 : Math.PI });
 
         const outerRing = new THREE.Mesh(
-          new THREE.RingGeometry(0.52, 0.55, 48),
-          new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.3, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }),
+          new THREE.RingGeometry(0.46, 0.485, 48),
+          new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }),
         );
         outerRing.rotation.x = -Math.PI / 2;
-        outerRing.position.set(x, 0.016, z);
+        outerRing.position.set(x, 0.02, z);
         world.add(outerRing);
 
-        const beaconLight = new THREE.PointLight(accent, dark ? 2.2 : 1.4, 3.4, 2);
-        beaconLight.position.set(x, 0.55, z);
+        const beaconLight = new THREE.PointLight(accent, dark ? 2.1 : 1.0, 3.2, 2);
+        beaconLight.position.set(x, 0.48, z);
         world.add(beaconLight);
       }
 
-      // Glowing arched backhaul beam between Node 1 and Node 2.
+      // Sleek animated backhaul energy arc (ice-cyan healthy, amber degraded, coral choked) with orbiting pulse beads.
       const primary = current.nodes.find((node) => node.id === 'primary');
       const satellite = current.nodes.find((node) => node.id === 'satellite');
       if (primary && satellite && current.backhaul) {
         const beam = computeBackhaulBeam(primary.position, satellite.position, current.backhaul.status);
-        const start = new THREE.Vector3(beam.start.x, 0.24, beam.start.y);
-        const end = new THREE.Vector3(beam.end.x, 0.24, beam.end.y);
-        const arch = Math.min(1.9, 0.55 + beam.lengthM * 0.12);
-        const mid = new THREE.Vector3(beam.midpoint.x, 0.24 + arch, beam.midpoint.y);
+        const arcColor = BACKHAUL_ARC_COLOR[current.backhaul.status];
+        const start = new THREE.Vector3(beam.start.x, 0.32, beam.start.y);
+        const end = new THREE.Vector3(beam.end.x, 0.32, beam.end.y);
+        const arch = Math.min(1.85, 0.65 + beam.lengthM * 0.12);
+        const mid = new THREE.Vector3(beam.midpoint.x, 0.32 + arch, beam.midpoint.y);
         const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
+
         const glow = new THREE.Mesh(
-          new THREE.TubeGeometry(curve, 44, 0.075, 8, false),
-          new THREE.MeshBasicMaterial({ color: beam.colorHex, transparent: true, opacity: 0.22, depthWrite: false, toneMapped: false }),
+          new THREE.TubeGeometry(curve, 48, 0.045, 8, false),
+          new THREE.MeshBasicMaterial({ color: arcColor, transparent: true, opacity: 0.16, depthWrite: false, toneMapped: false }),
         );
         world.add(glow);
+
         const core = new THREE.Mesh(
-          new THREE.TubeGeometry(curve, 44, 0.028, 8, false),
-          new THREE.MeshBasicMaterial({ color: beam.colorHex, toneMapped: false }),
+          new THREE.TubeGeometry(curve, 48, 0.014, 8, false),
+          new THREE.MeshBasicMaterial({ color: arcColor, transparent: true, opacity: 0.72, toneMapped: false }),
         );
         world.add(core);
+
+        for (let b = 0; b < 3; b += 1) {
+          const bead = new THREE.Mesh(
+            new THREE.SphereGeometry(0.052, 14, 12),
+            new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
+          );
+          world.add(bead);
+          pulseBeads.push({ mesh: bead, curve, offset: b / 3, speed: 0.38 });
+        }
       }
 
       paintHeatTexture();
     };
 
+    // Clickable 3D socket raycasting (ignores drags/orbits > 5px).
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+    let downX = 0;
+    let downY = 0;
+    const onPointerDown = (event: PointerEvent) => {
+      downX = event.clientX;
+      downY = event.clientY;
+    };
+    const onPointerUp = (event: PointerEvent) => {
+      if (!latestRef.current.onMoveNode) return;
+      if (Math.hypot(event.clientX - downX, event.clientY - downY) > 5) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointerNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointerNdc, camera);
+      const hits = raycaster.intersectObjects(socketMeshes, false);
+      if (hits.length > 0) {
+        const pos = hits[0].object.userData.socketPos as Point2D | undefined;
+        if (pos) latestRef.current.onMoveNode('primary', pos);
+      }
+    };
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
+
     apiRef.current = {
       goToPreset: (preset) => {
         const plan = latestRef.current.floorplan;
-        const target = preset === 'top' ? topView(plan) : isoView(plan);
+        const aspect = size.w / size.h;
+        const target = preset === 'top' ? topView(plan, aspect) : isoView(plan, aspect);
         camTween = {
           fromPos: camera.position.clone(), toPos: target.pos,
           fromTarget: controls.target.clone(), toTarget: target.target,
@@ -380,7 +705,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       },
       setAutoOrbit: (enabled) => {
         controls.autoRotate = enabled;
-        controls.autoRotateSpeed = 0.9;
+        controls.autoRotateSpeed = 0.85;
       },
     };
 
@@ -391,9 +716,18 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       if (w === size.w && h === size.h) return;
       size.w = w;
       size.h = h;
-      camera.aspect = w / h;
+      const aspect = w / h;
+      camera.fov = aspect < 1 ? 54 : 38;
+      camera.aspect = aspect;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h, false);
+      if (!userMoved && !camTween) {
+        const plan = latestRef.current.floorplan;
+        const nextView = cameraPresetRef.current === 'top' ? topView(plan, aspect) : isoView(plan, aspect);
+        camera.position.copy(nextView.pos);
+        controls.target.copy(nextView.target);
+        controls.update();
+      }
     };
     const observer = new ResizeObserver(resize);
     observer.observe(container);
@@ -402,19 +736,36 @@ export function Apartment3DView(props: Apartment3DViewProps) {
     const projected = new THREE.Vector3();
     const updateBadges = () => {
       const rooms = latestRef.current.floorplan.rooms;
+      const visible: Array<{ el: HTMLDivElement; sx: number; sy: number }> = [];
+      const minX = size.w < 540 ? 64 : 52;
+      const maxX = Math.max(minX, size.w - minX);
+      const minY = 58;
+      const maxY = Math.max(minY, size.h - 76);
       for (const room of rooms) {
         const el = badgeEls.current.get(room.id);
         if (!el) continue;
-        projected.set(room.samplePoint.x, 0.85, room.samplePoint.y).project(camera);
+        projected.set(room.samplePoint.x, 0.92, room.samplePoint.y).project(camera);
         const onScreen = projected.z < 1 && projected.x > -1.2 && projected.x < 1.2 && projected.y > -1.2 && projected.y < 1.2;
         if (!onScreen) {
           el.style.opacity = '0';
           continue;
         }
-        const sx = (projected.x * 0.5 + 0.5) * size.w;
-        const sy = (-projected.y * 0.5 + 0.5) * size.h;
-        el.style.opacity = '1';
-        el.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, -50%)`;
+        const sx = Math.max(minX, Math.min(maxX, (projected.x * 0.5 + 0.5) * size.w));
+        const sy = Math.max(minY, Math.min(maxY, (-projected.y * 0.5 + 0.5) * size.h));
+        visible.push({ el, sx, sy });
+      }
+      visible.sort((a, b) => a.sy - b.sy);
+      const xThresh = size.w < 540 ? 96 : 140;
+      for (let i = 0; i < visible.length; i += 1) {
+        for (let j = i + 1; j < visible.length; j += 1) {
+          if (Math.abs(visible[i].sx - visible[j].sx) < xThresh && visible[j].sy - visible[i].sy < 24) {
+            visible[j].sy = Math.min(maxY, visible[i].sy + 24);
+          }
+        }
+      }
+      for (const badge of visible) {
+        badge.el.style.opacity = '1';
+        badge.el.style.transform = `translate(${badge.sx.toFixed(1)}px, ${badge.sy.toFixed(1)}px) translate(-50%, -50%)`;
       }
     };
 
@@ -434,9 +785,13 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       }
       halos.forEach((entry) => {
         const pulse = 0.5 + 0.5 * Math.sin(now * 0.0032 + entry.phase);
-        const scale = 0.94 + 0.22 * pulse;
+        const scale = 0.94 + 0.24 * pulse;
         entry.mesh.scale.set(scale, scale, 1);
         (entry.mesh.material as THREE.MeshBasicMaterial).opacity = 0.34 + 0.36 * pulse;
+      });
+      pulseBeads.forEach((bead) => {
+        const t = ((now * 0.001 * bead.speed) + bead.offset) % 1;
+        bead.curve.getPoint(t, bead.mesh.position);
       });
       if (camTween) {
         const t = Math.min(1, (now - camTween.start) / camTween.duration);
@@ -451,30 +806,31 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       updateBadges();
     };
     raf = requestAnimationFrame(tick);
-
-    // Keep the auto-orbit flag in sync if its effect ran before mount setup.
     controls.autoRotate = autoOrbitRef.current;
 
     return () => {
+      disposed = true;
       cancelAnimationFrame(raf);
       observer.disconnect();
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
       controls.removeEventListener('start', onControlStart);
       controls.dispose();
       if (world.parent) scene.remove(world);
       disposeObject(world);
       heatTexture.dispose();
+      envTarget.dispose();
+      pmrem.dispose();
       if (renderer.domElement.parentElement === container) container.removeChild(renderer.domElement);
       renderer.dispose();
       apiRef.current = { goToPreset: () => {}, setAutoOrbit: () => {} };
     };
   }, [props.floorplan.id]);
 
-  // A new apartment remounts the scene at the isometric camera.
   useEffect(() => {
     setCameraPreset('iso');
   }, [props.floorplan.id]);
 
-  // Camera preset + auto-orbit side effects.
   useEffect(() => {
     apiRef.current.goToPreset(cameraPreset);
   }, [cameraPreset]);
@@ -540,7 +896,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
             {floorplan.rooms.map((room) => {
               const metric = metricById.get(room.id);
               if (!metric) return null;
-              const accent = qualityColor(metric.rssiDbm);
+              const accent = qualityColor(metric.rssiDbm, props.isDark);
               return (
                 <div
                   key={room.id}
@@ -551,13 +907,14 @@ export function Apartment3DView(props: Apartment3DViewProps) {
                   className="absolute left-0 top-0 select-none whitespace-nowrap opacity-0"
                   style={{ willChange: 'transform' }}
                 >
-                  <div className="flex items-center gap-1.5 rounded-[5px] border border-hairline bg-panel/95 px-1.5 py-1 shadow-[0_2px_10px_rgba(8,12,18,0.16)] backdrop-blur-[2px]">
+                  <div className="flex items-center gap-1 rounded-[5px] border border-hairline bg-panel/95 px-1.5 py-1 shadow-[0_2px_10px_rgba(8,12,18,0.16)] backdrop-blur-[2px] max-sm:px-1 max-sm:py-0.5">
                     <span className="h-[6px] w-[6px] shrink-0 rounded-full" style={{ backgroundColor: accent }} aria-hidden="true" />
-                    <span className="text-[10px] font-semibold text-ink">{room.name}</span>
-                    <span className="numeral font-mono text-[9.5px] font-semibold" style={{ color: accent }}>
-                      {formatDbm(metric.rssiDbm)} dBm
+                    <span className="text-[10px] font-semibold text-ink max-sm:text-[8.5px]">{room.name}</span>
+                    <span className="numeral font-mono text-[10px] font-bold max-sm:text-[8.5px]" style={{ color: accent }}>
+                      {formatDbm(metric.rssiDbm)}
+                      <span className="max-sm:hidden"> dBm</span>
                     </span>
-                    <span className="numeral font-mono text-[9.5px] text-muted">{Math.round(metric.mbps)} Mbps</span>
+                    <span className={`numeral max-sm:hidden font-mono text-[9.5px] ${props.isDark ? 'text-slate-200' : 'text-muted'}`}>{Math.round(metric.mbps)} Mbps</span>
                   </div>
                 </div>
               );
@@ -596,8 +953,18 @@ export function Apartment3DView(props: Apartment3DViewProps) {
                 <Orbit size={12} strokeWidth={2.1} aria-hidden="true" />
                 Auto-Orbit
               </button>
+              <button
+                type="button"
+                aria-pressed={showFurniture}
+                onClick={() => setShowFurniture((enabled) => !enabled)}
+                title="Toggle 3D interior furniture"
+                className={`${dockButton} ${showFurniture ? 'bg-ink text-bench' : 'text-muted hover:bg-seg hover:text-ink'}`}
+              >
+                <Armchair size={12} strokeWidth={2.1} aria-hidden="true" />
+                Furniture
+              </button>
 
-              <span className="mx-0.5 h-5 w-px shrink-0 bg-hairline" aria-hidden="true" />
+              <span className="mx-0.5 hidden h-5 w-px shrink-0 bg-hairline sm:block" aria-hidden="true" />
 
               <button
                 type="button"

@@ -6,12 +6,12 @@ export const FDTD_HEIGHT = 200;
 
 type Rgb = [number, number, number];
 
-// Four unmistakable RF bands: emerald, emerald->warm yellow, vivid orange, crimson.
-const CRIMSON: Rgb = [220, 38, 38];
-const ORANGE: Rgb = [249, 115, 22];
-const WARM_YELLOW: Rgb = [234, 179, 8];
-const TEAL_EMERALD: Rgb = [16, 185, 129];
-const EMERALD: Rgb = [5, 150, 105];
+// Smooth C1-continuous architectural RF ramp: crimson -> amber -> gold -> sage -> deep teal.
+const CRIMSON: Rgb = [214, 44, 52];
+const AMBER_ORANGE: Rgb = [242, 118, 34];
+const GOLD_SAND: Rgb = [234, 179, 54];
+const SAGE_EMERALD: Rgb = [36, 176, 132];
+const DEEP_TEAL: Rgb = [18, 152, 128];
 const NEUTRAL: Rgb = [100, 116, 139];
 
 export interface QualityLegendEntry {
@@ -23,7 +23,7 @@ export interface QualityLegendEntry {
 export const QUALITY_LEGEND: ReadonlyArray<QualityLegendEntry> = [
   { label: 'Strong \u2265 \u221260 dBm', color: '#059669' },
   { label: 'Fair \u221260 to \u221270', color: '#10B981', gradient: 'linear-gradient(90deg, #10B981, #EAB308)' },
-  { label: 'Weak \u221270 to \u221280', color: '#F97316' },
+  { label: 'Weak \u221270 to \u221280', color: '#F59E0B', gradient: 'linear-gradient(90deg, #F59E0B, #F97316)' },
   { label: 'Dead < \u221280 dBm', color: '#DC2626' },
 ];
 
@@ -37,16 +37,24 @@ function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
 
 export function heatColor(rssiDbm: number): Rgb {
   if (!Number.isFinite(rssiDbm)) return NEUTRAL;
-  if (rssiDbm < -80) return CRIMSON;
-  if (rssiDbm <= -70) return ORANGE;
-  if (rssiDbm < -60) return mixRgb(WARM_YELLOW, TEAL_EMERALD, (rssiDbm + 70) / 10);
-  return EMERALD;
+  if (rssiDbm <= -83) return CRIMSON;
+  if (rssiDbm < -77) return mixRgb(CRIMSON, AMBER_ORANGE, (rssiDbm + 83) / 6);
+  if (rssiDbm < -69) return mixRgb(AMBER_ORANGE, GOLD_SAND, (rssiDbm + 77) / 8);
+  if (rssiDbm < -60) return mixRgb(GOLD_SAND, SAGE_EMERALD, (rssiDbm + 69) / 9);
+  if (rssiDbm < -35) return mixRgb(SAGE_EMERALD, DEEP_TEAL, (rssiDbm + 60) / 25);
+  return DEEP_TEAL;
 }
 
-export function qualityColor(rssiDbm: number): string {
+export function qualityColor(rssiDbm: number, isDark = false): string {
+  if (isDark) {
+    if (rssiDbm >= -60) return '#6EE7B7';
+    if (rssiDbm >= -70) return '#FACC15';
+    if (rssiDbm >= -80) return '#FB923C';
+    return '#F87171';
+  }
   if (rssiDbm >= -60) return '#059669';
   if (rssiDbm >= -70) return '#0D9488';
-  if (rssiDbm >= -80) return '#F97316';
+  if (rssiDbm >= -80) return '#D97706';
   return '#DC2626';
 }
 
@@ -86,12 +94,12 @@ export function gradeComposite(
 ): void {
   const cols = grid.cols;
   const rows = grid.rows;
-  const crest: Rgb = isDark ? [56, 189, 248] : [2, 132, 199];
+  const crest: Rgb = isDark ? [56, 189, 248] : [224, 242, 254];
   const ridge: Rgb = isDark ? [224, 242, 254] : [255, 255, 255];
-  const trough: Rgb = isDark ? [10, 17, 27] : [16, 26, 42];
+  const trough: Rgb = isDark ? [8, 13, 22] : [15, 23, 42];
   const waveBase: Rgb = isDark ? [9, 15, 24] : [15, 23, 42];
-  const depth = isDark ? 0.86 : 1;
-  const coreMix = 0.14;
+  const depth = isDark ? 0.88 : 1;
+  const coreMix = 0.05;
   for (let y = 0; y < height; y += 1) {
     const py = ((y + 0.5) * rows) / height - 0.5;
     for (let x = 0; x < width; x += 1) {
@@ -104,11 +112,16 @@ export function gradeComposite(
       let tg: number;
       let tb: number;
       if (mode === 'waves') {
-        const wave = clamp01(Math.abs(field[i] * 2.2));
-        const mix = wave >= 0 ? wave : wave * 0.35;
-        tr = waveBase[0] + (crest[0] - waveBase[0]) * mix;
-        tg = waveBase[1] + (crest[1] - waveBase[1]) * mix;
-        tb = waveBase[2] + (crest[2] - waveBase[2]) * mix;
+        const raw = Number.isFinite(field[i]) ? field[i] : 0;
+        const tanhVal = Math.tanh(raw * 3.4);
+        const mag = Math.pow(Math.abs(tanhVal), 0.62);
+        const ridgeT = mag > 0.78 ? clamp01((mag - 0.78) / 0.22) : 0;
+        const cr = crest[0] + (ridge[0] - crest[0]) * ridgeT;
+        const cg = crest[1] + (ridge[1] - crest[1]) * ridgeT;
+        const cb = crest[2] + (ridge[2] - crest[2]) * ridgeT;
+        tr = waveBase[0] + (cr - waveBase[0]) * mag;
+        tg = waveBase[1] + (cg - waveBase[1]) * mag;
+        tb = waveBase[2] + (cb - waveBase[2]) * mag;
       } else {
         const px = ((x + 0.5) * cols) / width - 0.5;
         const heat = heatColor(sampleRssiBilinear(grid, px, py));
@@ -116,12 +129,12 @@ export function gradeComposite(
         tg = heat[1];
         tb = heat[2];
         if (mode === 'hybrid') {
-          const signed = Math.max(-1, Math.min(1, field[i] * 2.2));
-          const mag = Math.abs(signed);
-          if (signed >= 0) {
-            // Luminous crests: mix up to 0.68 plus a bright ridge highlight at wave peaks.
+          const raw = Number.isFinite(field[i]) ? field[i] : 0;
+          const tanhVal = Math.tanh(raw * 3.4);
+          const mag = Math.pow(Math.abs(tanhVal), 0.62);
+          if (tanhVal >= 0) {
             const ridgeT = mag > 0.78 ? clamp01((mag - 0.78) / 0.22) : 0;
-            const crestMix = Math.min(0.68, mag * 0.78 + ridgeT * 0.14);
+            const crestMix = Math.min(0.76, mag * 0.72 + ridgeT * 0.14);
             const cr = crest[0] + (ridge[0] - crest[0]) * ridgeT;
             const cg = crest[1] + (ridge[1] - crest[1]) * ridgeT;
             const cb = crest[2] + (ridge[2] - crest[2]) * ridgeT;
@@ -129,7 +142,7 @@ export function gradeComposite(
             tg += (cg - tg) * crestMix;
             tb += (cb - tb) * crestMix;
           } else {
-            const troughMix = Math.min(0.42, mag * 0.42);
+            const troughMix = Math.min(0.36, mag * 0.34);
             tr += (trough[0] - tr) * troughMix;
             tg += (trough[1] - tg) * troughMix;
             tb += (trough[2] - tb) * troughMix;
@@ -215,15 +228,15 @@ export function drawWall(
   ctx.lineCap = wall.material === 'open_doorway' ? 'butt' : 'round';
   ctx.lineJoin = 'round';
   if (wall.material === 'open_doorway') {
-    ctx.strokeStyle = style.color;
-    ctx.lineWidth = style.width;
-    ctx.setLineDash([6, 4]);
+    // Crisp architectural threshold hairline + neutral end-jamb ticks (no dashed green lines).
+    ctx.strokeStyle = isDark ? 'rgba(226,232,240,0.22)' : 'rgba(15,23,42,0.18)';
+    ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(ax, ay);
     ctx.lineTo(bx, by);
     ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = isDark ? '#94A3B8' : '#334155';
+    ctx.lineWidth = 1.8;
     const tick = 4.6;
     for (const [px, py] of [[ax, ay], [bx, by]]) {
       ctx.beginPath();

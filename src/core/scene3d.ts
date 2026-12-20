@@ -50,7 +50,7 @@ const WALL_VISUALS: Readonly<Record<WallMaterial, WallVisualSpec>> = {
   plasterboard: { colorHex: '#E2E8F0', topCapHex: '#CBD5E1', opacity: 1, isMetal: false },
   glass: { colorHex: '#22D3EE', topCapHex: '#67E8F9', opacity: 0.42, isMetal: false },
   wood_door: { colorHex: '#D97706', topCapHex: '#92400E', opacity: 1, isMetal: false },
-  metal: { colorHex: '#334155', topCapHex: '#0F172A', opacity: 1, isMetal: true },
+  metal: { colorHex: '#475569', topCapHex: '#CBD5E1', opacity: 1, isMetal: true },
   open_doorway: { colorHex: '#94A3B8', topCapHex: '#94A3B8', opacity: 0.65, isMetal: false },
 };
 

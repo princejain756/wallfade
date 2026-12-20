@@ -1,44 +1,64 @@
 # Wallfade
 
-Local Wi-Fi propagation estimates for Indian RCC and Mivan apartments. Run 1 contains a TypeScript RF engine, an illustrative scalar-wave solver, synthetic floorplans, socket-constrained placement optimizers and a self-test screen. The interactive 2D/3D studio is outside this run.
+Most routers in Indian apartments sit right next to the foyer fiber ONT, behind two monolithic RCC concrete walls from the bedroom. Wallfade shows you the dead zones in 2D and a furnished 3D cutaway before you drill a single hole, then snaps your router (or 2-node mesh) to the powered wall socket that lifts the worst room the most.
+
+Live app: https://wallfade.prince.sh
+
+No account, no backend, and zero external runtime requests. Every asset (fonts, Draco decoder, and 6 PBR 3D models totaling 585 KB) is served same-origin and runs locally in the browser.
+
+![Wallfade 3D cutaway before optimization](docs/3d-hero-before.png)
+
+## What happens on the default Indian Mivan 2BHK (5 GHz)
+
+| Placement | WFH Study | Master Bedroom | Mean Throughput |
+| :--- | :---: | :---: | :---: |
+| Default Foyer Fiber ONT | `-91.4 dBm` (Dead, 1 Mbps) | `-85.9 dBm` (Dead, 7 Mbps) | `428 Mbps` |
+| Hallway Arch Socket (1-click Optimize) | `-64.3 dBm` (Fair, 343 Mbps) | `-53.3 dBm` (Strong, 702 Mbps) | `695 Mbps` |
+
+Moving one router from the foyer to the hallway arch socket lifts the worst room by `+27.1 dB`.
+
+![Wallfade 3D cutaway after optimization](docs/3d-hero-after.png)
+
+## Dark RF Lab and 3BHK mesh backhaul check
+
+The `3BHK Trap` preset includes a metal lift shaft and three bedrooms spaced down a long corridor. Switching to `2-Node Mesh` shows whether wireless backhaul between Node 1 and Node 2 is choked through concrete (`< -68 dBm`), then compares against `Cat6 Wired` backhaul with a live animated link arc.
+
+![Wallfade Dark RF Lab 3BHK mesh](docs/3d-dark-mesh.png)
+
+## 2D drafting studio
+
+Flip to `2D Studio` to drag routers freely, repaint individual walls (concrete RCC, brick, plasterboard, glass, wood door, metal, open doorway), draw custom partitions, upload a local floorplan image underlay, hover any pixel for an exact ray-cast link budget, or enter a real phone RSSI reading to check predicted vs measured error.
+
+![Wallfade 2D studio after optimization](docs/2d-studio.png)
+
+## Physics and honest limits
+
+Reported dBm and Mbps numbers come strictly from a deterministic ray-casting engine: Friis free-space path loss, wall-thickness-scaled attenuation using ITU-R P.2040-3 material constants, a one-bend knife-edge approximation through open doorways, and a Wi-Fi 6 throughput curve. Wireless mesh goodput is capped by the weaker parent backhaul link.
+
+The animated wave rings come from a 256x200 CFL-locked 2D scalar FDTD solver running in TypeScript `Float32Array` buffers. It is a visual aid to make diffraction and reflection intuitive, not a wavelength-resolved GHz electromagnetic solver, and it never feeds the reported dBm values. Apartment losses are synthetic defaults for planning, not a certified RF site survey.
+
+## Built with Kepler
+
+Wallfade was built during **First Orbit: Build using Kepler** (AiChargeLabs) using `KeplerCrew 8.6.17-beta.2`:
+
+- 4 of 4 hackathon runs used (`moderate` mode, Run 3 finished with `loss: 0.0` in `364s`).
+- 103 passing Vitest tests across 6 suites (`rf`, `fdtd`, `optimizer`, `physics`, `studio`, `run4`), including a 7-check live in-app self-test.
+- 0 external network requests at runtime; bundled Inter and JetBrains Mono fonts plus local Draco-compressed Meshy PBR 3D furniture and Wi-Fi 6E router assets.
+- Shareable `#s=` URL hashes and 1-click Markdown RF report export.
 
 ## Run locally
 
-Use Node.js 22.12 or newer.
+Requires Node.js 22.12 or newer.
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Open the local URL printed by Vite. The page runs seven deterministic physics checks and reports each result and elapsed time. The rerun button executes the checks again.
+Run checks and build:
 
 ```sh
-npm run typecheck && npm run build && npm test
+npm run typecheck && npm test && npm run build
 ```
-
-`npm run build` creates static files in `dist/`. Serve that directory with a local static server. Runtime code, styles and fonts are bundled locally; there is no backend, account, external CDN or runtime network dependency. Dependency installation needs network access. This foundation does not register an offline service worker or promise offline reloads of a previously visited remote deployment.
-
-## Models and limits
-
-The ray engine uses the specified Friis free-space formula, crossed-wall losses and a one-bend doorway diffraction approximation. Material metadata keeps the supplied ITU-R P.2040-3 coefficients separate from the calibrated single-wall attenuation targets. Wall thickness scales the calibrated loss. These values describe synthetic apartment scenarios, not measurements of a particular building.
-
-The FDTD solver is a two-dimensional scalar-wave illustration. Its grid, time step and source period are chosen for visible, stable propagation, not wavelength-resolved GHz simulation. It never supplies the reported RSSI or throughput. Its absorbing boundary is a sponge layer, not a full electromagnetic PML.
-
-Mbps values are simplified Wi-Fi 6 estimates, not speed-test predictions. Real performance also depends on channel width, interference, client hardware, antenna placement and building details. Wireless mesh capacity is limited by the parent link; wired backhaul avoids that RF bottleneck but does not model Ethernet contention.
-
-The three synthetic layouts are `mivan-2bhk`, `concrete-3bhk` and `open-loft`. Sockets constrain placement to plausible powered wall locations. Room sample points are synthetic probes; a room summary does not certify every position inside it.
-
-## Source map
-
-| File | Responsibility |
-| :--- | :--- |
-| `src/core/types.ts` | Shared metre-based geometry, node, budget and coverage contracts |
-| `src/core/materials.ts` | Material coefficients, calibrated wall losses and wave parameters |
-| `src/core/rfEngine.ts` | Ray budgets, doorway paths, Wi-Fi curves and backhaul-aware coverage |
-| `src/core/fdtdWave.ts` | Scalar-wave stepping, wall rasterization and RGBA compositing |
-| `src/core/presets.ts` | Synthetic layouts, room probes and powered sockets |
-| `src/core/optimizer.ts` | Single-router minimax, dual mesh and timed self-tests |
-| `tests/physics.test.ts` | Independent Run 1 acceptance tests |
 
 MIT licensed. See `LICENSE`.

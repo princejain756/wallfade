@@ -17,7 +17,7 @@ function SegmentButton({ active, onClick, title, children }: {
       onClick={onClick}
       title={title}
       aria-pressed={active}
-      className={`inline-flex h-[25px] items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium whitespace-nowrap transition-colors ${
+      className={`inline-flex h-[25px] items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium whitespace-nowrap transition-colors max-lg:h-[23px] max-lg:px-1.5 max-lg:text-[10px] ${
         active
           ? 'bg-panel text-ink shadow-[0_1px_2px_rgba(17,24,39,0.10)]'
           : 'text-muted hover:text-ink'
@@ -57,9 +57,9 @@ export function TopBar({
   state, isDark, viewMode, selfTestPassed, selfTestTotal, shareCopied,
   onPreset, onBand, onDisplay, onViewMode, onTogglePlaying, onShare, onOpenSelfTest, onToggleTheme,
 }: TopBarProps) {
-  const rightButton = 'inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[5px] border border-hairline bg-panel px-2 text-[11px] font-medium text-ink transition-colors hover:bg-seg';
+  const rightButton = 'inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[5px] border border-hairline bg-panel px-2 text-[11px] font-medium text-ink transition-colors hover:bg-seg max-lg:h-[23px] max-lg:px-1.5 max-lg:text-[10px]';
   return (
-    <header className="no-scrollbar flex h-[50px] shrink-0 items-center gap-1 overflow-x-auto border-b border-hairline bg-panel px-2">
+    <header className="no-scrollbar flex min-h-[50px] shrink-0 flex-wrap items-center gap-1 border-b border-hairline bg-panel px-2 py-1 lg:h-[50px] lg:flex-nowrap lg:overflow-x-auto lg:py-0">
       <div className="flex shrink-0 items-baseline gap-0.5 pr-0.5">
         <span className="text-[14px] font-semibold tracking-[-0.025em] text-ink">Wallfade</span>
         <span className="h-[5px] w-[5px] rounded-full bg-crest" aria-hidden="true" />
@@ -73,7 +73,7 @@ export function TopBar({
         ))}
       </SegGroup>
 
-      <span className="hairline-divider" aria-hidden="true" />
+      <span className="hairline-divider hidden lg:inline-block" aria-hidden="true" />
 
       <SegGroup label="Frequency band">
         {BAND_OPTIONS.map((band) => (
@@ -83,7 +83,7 @@ export function TopBar({
         ))}
       </SegGroup>
 
-      <span className="hairline-divider" aria-hidden="true" />
+      <span className="hairline-divider hidden lg:inline-block" aria-hidden="true" />
 
       <SegGroup label="Display mode">
         {DISPLAY_OPTIONS.map((mode) => (
@@ -105,7 +105,7 @@ export function TopBar({
         <span>{state.playing ? 'Pause' : 'Play'}</span>
       </button>
 
-      <span className="hairline-divider" aria-hidden="true" />
+      <span className="hairline-divider hidden lg:inline-block" aria-hidden="true" />
 
       <SegGroup label="View">
         <SegmentButton active={viewMode === '2d'} onClick={() => onViewMode('2d')} title="Interactive 2D RF drafting studio">

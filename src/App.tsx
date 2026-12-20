@@ -23,7 +23,7 @@ export default function App() {
     (typeof window !== 'undefined' ? decodeShareHash(window.location.hash) : null));
   const [state, setState] = useState<StudioState>(() =>
     (initialShare ? studioStateFromShare(initialShare) : createStudioState('mivan-2bhk')));
-  const [viewMode, setViewMode] = useState<ViewMode>(initialShare?.viewMode ?? '2d');
+  const [viewMode, setViewMode] = useState<ViewMode>(initialShare?.viewMode ?? '3d');
   const [shareCopied, setShareCopied] = useState(false);
   const shareTimerRef = useRef<number | null>(null);
   const [isDark, setIsDark] = useState<boolean>(() =>
@@ -45,9 +45,9 @@ export default function App() {
   const measured = useMemo(() => measureStudio(floorplan, nodes, band), [floorplan, nodes, band]);
   const metrics = measured.metrics;
   const worstRoom = useMemo(() => getWorstRoom(metrics), [metrics]);
-  const visualRows = visualGridRows(floorplan, 64);
+  const visualRows = visualGridRows(floorplan, 112);
   const displayCoverage = useMemo(
-    () => evaluateCoverageGrid(floorplan, nodes, band, 64, visualRows),
+    () => evaluateCoverageGrid(floorplan, nodes, band, 112, visualRows),
     [floorplan, nodes, band, visualRows],
   );
   const backhaul = useMemo(
@@ -191,6 +191,7 @@ export default function App() {
             playing={state.playing}
             isDark={isDark}
             backhaul={backhaul}
+            onMoveNode={handleMoveNode}
             onSwitchTo2D={() => setViewMode('2d')}
           />
         ) : (
@@ -226,6 +227,7 @@ export default function App() {
           floorplan={floorplan}
           metrics={metrics}
           backhaul={backhaul}
+          isDark={isDark}
           consoleRay={consoleRay}
           consoleSource={consoleSource}
           consoleRoomName={activeRoom.name}

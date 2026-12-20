@@ -14,6 +14,7 @@ export interface InspectorRailProps {
   floorplan: Floorplan;
   metrics: CoverageMetrics;
   backhaul: MeshBackhaulInfo | null;
+  isDark: boolean;
   consoleRay: ServingRay;
   consoleSource: 'hover' | 'room';
   consoleRoomName: string;
@@ -29,14 +30,14 @@ export interface InspectorRailProps {
   onExportReport: () => void;
 }
 
-const BACKHAUL_STATUS: Record<'healthy' | 'degraded' | 'choked', { label: string; color: string }> = {
-  healthy: { label: 'Healthy', color: '#059669' },
-  degraded: { label: 'Degraded', color: '#D97706' },
-  choked: { label: 'Choked', color: '#DC2626' },
-};
+function backhaulStatusMeta(status: 'healthy' | 'degraded' | 'choked', isDark: boolean): { label: string; color: string } {
+  if (status === 'healthy') return { label: 'Healthy', color: isDark ? '#34D399' : '#059669' };
+  if (status === 'degraded') return { label: 'Degraded', color: isDark ? '#FBBF24' : '#D97706' };
+  return { label: 'Choked', color: isDark ? '#F87171' : '#DC2626' };
+}
 
 export function InspectorRail({
-  state, floorplan, metrics, backhaul, consoleRay, consoleSource, consoleRoomName, activeRoomId,
+  state, floorplan, metrics, backhaul, isDark, consoleRay, consoleSource, consoleRoomName, activeRoomId,
   consoleOpen, onToggleConsole, onOptimizerMode, onBackhaulMode, onOptimize, onToggleCompare,
   onSelectRoom, onCalibrationChange, onExportReport,
 }: InspectorRailProps) {
@@ -124,19 +125,19 @@ export function InspectorRail({
             <div className="mt-2.5 rounded-[7px] border border-hairline bg-seg p-2.5">
               <div className="flex items-baseline justify-between gap-2">
                 <span className="text-[10.5px] font-medium text-muted">Worst Room</span>
-                <span className="numeral font-mono text-[11.5px] font-semibold" style={{ color: gain >= 0 ? '#059669' : '#DC2626' }}>
+                <span className="numeral font-mono text-[11.5px] font-semibold" style={{ color: gain >= 0 ? (isDark ? '#34D399' : '#059669') : (isDark ? '#F87171' : '#DC2626') }}>
                   {formatSigned(gain)} dB
                 </span>
               </div>
               <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 font-mono text-[14px] font-semibold leading-none">
-                <span className="numeral" style={{ color: qualityColor(beforeWorst.rssiDbm) }}>{formatDbm(beforeWorst.rssiDbm)} dBm</span>
+                <span className="numeral" style={{ color: qualityColor(beforeWorst.rssiDbm, isDark) }}>{formatDbm(beforeWorst.rssiDbm)} dBm</span>
                 <span className="text-[12px] font-normal text-muted" aria-hidden="true">{'\u2192'}</span>
-                <span className="numeral" style={{ color: qualityColor(afterWorst.rssiDbm) }}>{formatDbm(afterWorst.rssiDbm)} dBm</span>
+                <span className="numeral" style={{ color: qualityColor(afterWorst.rssiDbm, isDark) }}>{formatDbm(afterWorst.rssiDbm)} dBm</span>
               </div>
               <p className="numeral mt-1.5 font-mono text-[10px] leading-relaxed text-muted">
                 {sameWorstRoom
-                  ? `Worst room (${afterWorst.name}): ${formatDbm(beforeWorst.rssiDbm)} \u2192 ${formatDbm(afterWorst.rssiDbm)} dBm (${formatSigned(gain)} dB)`
-                  : `${beforeWorst.name} (${formatDbm(beforeWorst.rssiDbm)} dBm) \u2192 ${afterWorst.name} (${formatDbm(afterWorst.rssiDbm)} dBm) (${formatSigned(gain)} dB)`}
+                  ? <>Worst room ({afterWorst.name}): {formatDbm(beforeWorst.rssiDbm)} {'\u2192'} {formatDbm(afterWorst.rssiDbm)} dBm <span className="whitespace-nowrap">({formatSigned(gain)} dB)</span></>
+                  : <>{beforeWorst.name} ({formatDbm(beforeWorst.rssiDbm)} dBm) {'\u2192'} {afterWorst.name} ({formatDbm(afterWorst.rssiDbm)} dBm) <span className="whitespace-nowrap">({formatSigned(gain)} dB)</span></>}
               </p>
               <p className="numeral mt-0.5 font-mono text-[10px] text-muted">
                 Mean throughput {Math.round(optimizer.before.meanRoomMbps)} {'\u2192'} {Math.round(optimizer.after.meanRoomMbps)} Mbps
@@ -177,7 +178,7 @@ export function InspectorRail({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[10.5px] font-medium text-muted">Mesh Backhaul · Node 1 {'\u2194'} Node 2</span>
                 {backhaul && (() => {
-                  const status = BACKHAUL_STATUS[backhaul.status];
+                  const status = backhaulStatusMeta(backhaul.status, isDark);
                   return (
                     <span
                       className="inline-flex items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[10px] font-semibold"
@@ -192,7 +193,7 @@ export function InspectorRail({
               {backhaul ? (
                 <>
                   <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
-                    <span className="numeral font-mono text-[14px] font-semibold" style={{ color: state.backhaulMode === 'wired' ? 'var(--ink)' : BACKHAUL_STATUS[backhaul.status].color }}>
+                    <span className="numeral font-mono text-[14px] font-semibold" style={{ color: state.backhaulMode === 'wired' ? 'var(--ink)' : backhaulStatusMeta(backhaul.status, isDark).color }}>
                       {formatDbm(backhaul.rssiDbm)} dBm
                     </span>
                     <span className="numeral font-mono text-[10.5px] text-muted">
@@ -241,7 +242,7 @@ export function InspectorRail({
             <tbody>
               {metrics.rooms.map((room) => {
                 const quality = rssiToQuality(room.rssiDbm);
-                const color = qualityColor(room.rssiDbm);
+                const color = qualityColor(room.rssiDbm, isDark);
                 const selected = room.roomId === activeRoomId;
                 return (
                   <tr
@@ -281,6 +282,7 @@ export function InspectorRail({
 
         <PhysicsConsole
           floorplan={floorplan}
+          isDark={isDark}
           open={consoleOpen}
           onToggle={onToggleConsole}
           consoleRay={consoleRay}

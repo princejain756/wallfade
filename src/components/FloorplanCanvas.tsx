@@ -197,7 +197,22 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
     const hairline = isDark ? 'rgba(38,50,66,0.95)' : 'rgba(208,215,226,0.95)';
     const surface = isDark ? 'rgba(21,28,38,0.93)' : 'rgba(255,255,255,0.93)';
 
-    // 1. FDTD composite: core renderer writes RGBA, then studio palette grade.
+    // 1. Architectural floor base with subtle 1m drafting gridlines, then translucent RF composite.
+    ctx.fillStyle = isDark ? '#0F1622' : '#F8FAFC';
+    ctx.fillRect(0, 0, W, H);
+    ctx.save();
+    ctx.strokeStyle = isDark ? 'rgba(226,232,240,0.05)' : 'rgba(15,23,42,0.055)';
+    ctx.lineWidth = 1;
+    for (let gx = 1; gx < floorplan.widthM; gx += 1) {
+      const px = gx * scale;
+      ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, H); ctx.stroke();
+    }
+    for (let gy = 1; gy < floorplan.heightM; gy += 1) {
+      const py = gy * scale;
+      ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(W, py); ctx.stroke();
+    }
+    ctx.restore();
+
     if (engine) {
       const ew = engine.width;
       const eh = engine.height;
@@ -219,9 +234,14 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
         });
         gradeComposite(imageData.data, displayCoverage, engine.field, ew, eh, displayMode, isDark);
         octx.putImageData(imageData, 0, 0);
+        ctx.save();
+        ctx.globalAlpha = displayMode === 'waves' ? 0.92 : (isDark ? 0.62 : 0.48);
+        ctx.filter = displayMode === 'waves' ? 'none' : 'blur(4.5px)';
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(offscreen, 0, 0, W, H);
+        ctx.filter = 'none';
+        ctx.restore();
       }
     }
 
@@ -321,7 +341,7 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
       cy = Math.min(maxY - pad - cardH / 2, Math.max(minY + pad + cardH / 2, cy));
       const x0 = cx - cardW / 2;
       const y0 = cy - cardH / 2;
-      const accent = qualityColor(metric.rssiDbm);
+      const accent = qualityColor(metric.rssiDbm, isDark);
       ctx.save();
       roundRect(ctx, x0, y0, cardW, cardH, 5 * k);
       ctx.fillStyle = surface;
@@ -410,7 +430,7 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
       ctx.stroke();
       ctx.beginPath();
       ctx.arc(tipX + 9, tipY + tipH / 2, 2.6, 0, Math.PI * 2);
-      ctx.fillStyle = qualityColor(hoverRay.budget.finalRssiDbm);
+      ctx.fillStyle = qualityColor(hoverRay.budget.finalRssiDbm, isDark);
       ctx.fill();
       ctx.fillStyle = ink;
       ctx.textAlign = 'left';
@@ -672,7 +692,7 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
 
       <div
         ref={areaRef}
-        className={`relative flex min-h-0 flex-1 items-center justify-center p-3 sm:p-5 ${toolMode === 'paint' ? 'pb-[148px] sm:pb-[112px]' : 'pb-[72px] sm:pb-[68px]'}`}
+        className={`relative flex min-h-0 flex-1 items-center justify-center px-3 pt-14 sm:px-5 sm:pt-14 ${toolMode === 'paint' ? 'pb-[148px] sm:pb-[112px]' : 'pb-[72px] sm:pb-[68px]'}`}
       >
         <div
           className="panel-shadow relative overflow-hidden rounded-[4px] border border-hairline bg-panel"

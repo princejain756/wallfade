@@ -6,9 +6,26 @@ export const FDTD_HEIGHT = 200;
 
 type Rgb = [number, number, number];
 
-const VERMILION: Rgb = [220, 38, 38];
-const AMBER: Rgb = [217, 119, 6];
+// Four unmistakable RF bands: emerald, emerald->warm yellow, vivid orange, crimson.
+const CRIMSON: Rgb = [220, 38, 38];
+const ORANGE: Rgb = [249, 115, 22];
+const WARM_YELLOW: Rgb = [234, 179, 8];
+const TEAL_EMERALD: Rgb = [16, 185, 129];
 const EMERALD: Rgb = [5, 150, 105];
+const NEUTRAL: Rgb = [100, 116, 139];
+
+export interface QualityLegendEntry {
+  label: string;
+  color: string;
+  gradient?: string;
+}
+
+export const QUALITY_LEGEND: ReadonlyArray<QualityLegendEntry> = [
+  { label: 'Strong \u2265 \u221260 dBm', color: '#059669' },
+  { label: 'Fair \u221260 to \u221270', color: '#10B981', gradient: 'linear-gradient(90deg, #10B981, #EAB308)' },
+  { label: 'Weak \u221270 to \u221280', color: '#F97316' },
+  { label: 'Dead < \u221280 dBm', color: '#DC2626' },
+];
 
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
@@ -19,21 +36,49 @@ function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
 }
 
 export function heatColor(rssiDbm: number): Rgb {
-  if (rssiDbm <= -82) return VERMILION;
-  if (rssiDbm < -70) return mixRgb(VERMILION, AMBER, (rssiDbm + 82) / 12);
-  if (rssiDbm < -60) return mixRgb(AMBER, EMERALD, (rssiDbm + 70) / 10);
+  if (!Number.isFinite(rssiDbm)) return NEUTRAL;
+  if (rssiDbm < -80) return CRIMSON;
+  if (rssiDbm <= -70) return ORANGE;
+  if (rssiDbm < -60) return mixRgb(WARM_YELLOW, TEAL_EMERALD, (rssiDbm + 70) / 10);
   return EMERALD;
 }
 
 export function qualityColor(rssiDbm: number): string {
-  return rssiDbm >= -60 ? '#059669' : rssiDbm >= -70 ? '#D97706' : '#DC2626';
+  if (rssiDbm >= -60) return '#059669';
+  if (rssiDbm >= -70) return '#0D9488';
+  if (rssiDbm >= -80) return '#F97316';
+  return '#DC2626';
+}
+
+/** Smooth bilinear lookup over grid-cell centres so diagonal heat bands never staircase. */
+function sampleRssiBilinear(grid: CoverageGrid, px: number, py: number): number {
+  const cols = grid.cols;
+  const rows = grid.rows;
+  const cx = Math.max(0, Math.min(cols - 1, px));
+  const cy = Math.max(0, Math.min(rows - 1, py));
+  const x0 = Math.floor(cx);
+  const y0 = Math.floor(cy);
+  const x1 = Math.min(cols - 1, x0 + 1);
+  const y1 = Math.min(rows - 1, y0 + 1);
+  const tx = cx - x0;
+  const ty = cy - y0;
+  const topLeft = grid.rssiDbm[y0 * cols + x0];
+  const topRight = grid.rssiDbm[y0 * cols + x1];
+  const bottomLeft = grid.rssiDbm[y1 * cols + x0];
+  const bottomRight = grid.rssiDbm[y1 * cols + x1];
+  const top = topLeft + (topRight - topLeft) * tx;
+  const bottom = bottomLeft + (bottomRight - bottomLeft) * tx;
+  const value = top + (bottom - top) * ty;
+  return Number.isFinite(value) ? value : -100;
 }
 
 /**
  * Calls the core composite renderer first, then grades its RGBA output onto the
- * studio's physical RF palette (vermilion / amber / emerald + cyan wave crests).
- * The core buffer stays in the mix, so wave and doorway-diffraction motion is
- * still the FDTD field written by renderCompositeToRgba.
+ * studio's physical RF palette (emerald / yellow / orange / crimson + luminous
+ * cyan-white wave crests). dBm sampling is bilinear across grid cells so
+ * diagonal heat boundaries stay smooth. The core buffer stays in the mix, so
+ * wave and doorway-diffraction motion is still the FDTD field written by
+ * renderCompositeToRgba.
  */
 export function gradeComposite(
   rgba: Uint8ClampedArray, grid: CoverageGrid, field: Float32Array,
@@ -42,12 +87,13 @@ export function gradeComposite(
   const cols = grid.cols;
   const rows = grid.rows;
   const crest: Rgb = isDark ? [56, 189, 248] : [2, 132, 199];
+  const ridge: Rgb = isDark ? [224, 242, 254] : [255, 255, 255];
   const trough: Rgb = isDark ? [10, 17, 27] : [16, 26, 42];
   const waveBase: Rgb = isDark ? [9, 15, 24] : [15, 23, 42];
   const depth = isDark ? 0.86 : 1;
   const coreMix = 0.14;
   for (let y = 0; y < height; y += 1) {
-    const row = Math.min(rows - 1, Math.floor((y + 0.5) * rows / height));
+    const py = ((y + 0.5) * rows) / height - 0.5;
     for (let x = 0; x < width; x += 1) {
       const i = y * width + x;
       const p = i * 4;
@@ -64,18 +110,30 @@ export function gradeComposite(
         tg = waveBase[1] + (crest[1] - waveBase[1]) * mix;
         tb = waveBase[2] + (crest[2] - waveBase[2]) * mix;
       } else {
-        const col = Math.min(cols - 1, Math.floor((x + 0.5) * cols / width));
-        const heat = heatColor(grid.rssiDbm[row * cols + col]);
+        const px = ((x + 0.5) * cols) / width - 0.5;
+        const heat = heatColor(sampleRssiBilinear(grid, px, py));
         tr = heat[0];
         tg = heat[1];
         tb = heat[2];
         if (mode === 'hybrid') {
           const signed = Math.max(-1, Math.min(1, field[i] * 2.2));
-          const mix = Math.min(0.5, Math.abs(signed) * 0.5);
-          const target = signed >= 0 ? crest : trough;
-          tr += (target[0] - tr) * mix;
-          tg += (target[1] - tg) * mix;
-          tb += (target[2] - tb) * mix;
+          const mag = Math.abs(signed);
+          if (signed >= 0) {
+            // Luminous crests: mix up to 0.68 plus a bright ridge highlight at wave peaks.
+            const ridgeT = mag > 0.78 ? clamp01((mag - 0.78) / 0.22) : 0;
+            const crestMix = Math.min(0.68, mag * 0.78 + ridgeT * 0.14);
+            const cr = crest[0] + (ridge[0] - crest[0]) * ridgeT;
+            const cg = crest[1] + (ridge[1] - crest[1]) * ridgeT;
+            const cb = crest[2] + (ridge[2] - crest[2]) * ridgeT;
+            tr += (cr - tr) * crestMix;
+            tg += (cg - tg) * crestMix;
+            tb += (cb - tb) * crestMix;
+          } else {
+            const troughMix = Math.min(0.42, mag * 0.42);
+            tr += (trough[0] - tr) * troughMix;
+            tg += (trough[1] - tg) * troughMix;
+            tb += (trough[2] - tb) * troughMix;
+          }
         }
         tr *= depth;
         tg *= depth;

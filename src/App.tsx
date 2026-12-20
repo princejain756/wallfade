@@ -1,7 +1,9 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { runPhysicsSelfTest } from './core/optimizer';
+import { buildRfReportMarkdown, reportFileName } from './core/reportExport';
 import { evaluateCoverageGrid } from './core/rfEngine';
 import type { FreqBandGhz, Point2D, WallMaterial } from './core/types';
+import { Apartment3DView } from './components/Apartment3DView';
 import { FloorplanCanvas } from './components/FloorplanCanvas';
 import { InspectorRail } from './components/InspectorRail';
 import { SelfTestModal, TopBar } from './components/TopBar';
@@ -12,9 +14,18 @@ import {
   toggleCompareBefore, togglePlaying, undoWall, visualGridRows,
   type BackhaulMode, type DisplayMode, type OptimizerMode, type ServingRay, type StudioState, type ToolMode,
 } from './state/studioState';
+import {
+  decodeShareHash, encodeShareHash, sharePayloadFromState, studioStateFromShare, type ViewMode,
+} from './state/urlState';
 
 export default function App() {
-  const [state, setState] = useState<StudioState>(() => createStudioState('mivan-2bhk'));
+  const [initialShare] = useState(() =>
+    (typeof window !== 'undefined' ? decodeShareHash(window.location.hash) : null));
+  const [state, setState] = useState<StudioState>(() =>
+    (initialShare ? studioStateFromShare(initialShare) : createStudioState('mivan-2bhk')));
+  const [viewMode, setViewMode] = useState<ViewMode>(initialShare?.viewMode ?? '2d');
+  const [shareCopied, setShareCopied] = useState(false);
+  const shareTimerRef = useRef<number | null>(null);
   const [isDark, setIsDark] = useState<boolean>(() =>
     typeof document !== 'undefined' && document.documentElement.classList.contains('dark'));
   const [hoverPoint, setHoverPoint] = useState<Point2D | null>(null);
@@ -99,6 +110,40 @@ export default function App() {
   const handleToggleCompare = () => setState((previous) => toggleCompareBefore(previous));
   const handleCalibrationChange = (roomId: string, raw: string) =>
     setState((previous) => setCalibration(previous, roomId, raw));
+  const handleViewMode = useCallback((mode: ViewMode) => setViewMode(mode), []);
+
+  useEffect(() => () => {
+    if (shareTimerRef.current !== null) window.clearTimeout(shareTimerRef.current);
+  }, []);
+
+  const handleShare = () => {
+    const hash = encodeShareHash(sharePayloadFromState(state, viewMode));
+    window.location.hash = hash;
+    const url = `${window.location.origin}${window.location.pathname}${window.location.search}${hash}`;
+    try {
+      void navigator.clipboard?.writeText(url).catch(() => { /* clipboard permission denied */ });
+    } catch { /* clipboard unavailable */ }
+    setShareCopied(true);
+    if (shareTimerRef.current !== null) window.clearTimeout(shareTimerRef.current);
+    shareTimerRef.current = window.setTimeout(() => setShareCopied(false), 1800);
+  };
+
+  const handleExportReport = () => {
+    const markdown = buildRfReportMarkdown({
+      floorplan, band, primary: state.primary, satellite: state.satellite, meshEnabled: state.meshEnabled,
+      backhaulMode: state.backhaulMode, metrics, backhaul, calibrationByRoom: state.calibrationByRoom,
+      optimizer: state.optimizer,
+    });
+    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = reportFileName(state.presetId, band);
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  };
 
   const handleToggleTheme = () => {
     const next = !isDark;
@@ -120,42 +165,61 @@ export default function App() {
       <TopBar
         state={state}
         isDark={isDark}
+        viewMode={viewMode}
         selfTestPassed={selfTest.passedCount}
         selfTestTotal={selfTest.totalCount}
+        shareCopied={shareCopied}
         onPreset={handlePreset}
         onBand={handleBand}
         onDisplay={handleDisplay}
+        onViewMode={handleViewMode}
         onTogglePlaying={handleTogglePlaying}
+        onShare={handleShare}
         onOpenSelfTest={handleOpenSelfTest}
         onToggleTheme={handleToggleTheme}
       />
 
       <div className="flex min-h-0 flex-1 max-lg:flex-col">
-        <FloorplanCanvas
-          floorplan={floorplan}
-          nodes={nodes}
-          band={band}
-          displayCoverage={displayCoverage}
-          roomMetrics={metrics.rooms}
-          displayMode={state.displayMode}
-          playing={state.playing}
-          isDark={isDark}
-          toolMode={state.toolMode}
-          paintMaterial={state.paintMaterial}
-          selectedRoomId={activeRoomId}
-          hoverRay={hoverRay}
-          canUndo={state.wallHistory.length > 0}
-          canResetWalls={Object.keys(state.wallOverrides).length > 0 || state.customWalls.length > 0}
-          onMoveNode={handleMoveNode}
-          onPaintWall={handlePaintWall}
-          onAddWall={handleAddWall}
-          onUndoWall={handleUndoWall}
-          onResetWalls={handleResetWalls}
-          onSelectRoom={handleSelectRoom}
-          onHover={handleHover}
-          onToolModeChange={handleToolMode}
-          onPaintMaterialChange={handlePaintMaterial}
-        />
+        {viewMode === '3d' ? (
+          <Apartment3DView
+            floorplan={floorplan}
+            nodes={nodes}
+            band={band}
+            displayCoverage={displayCoverage}
+            roomMetrics={metrics.rooms}
+            displayMode={state.displayMode}
+            playing={state.playing}
+            isDark={isDark}
+            backhaul={backhaul}
+            onSwitchTo2D={() => setViewMode('2d')}
+          />
+        ) : (
+          <FloorplanCanvas
+            floorplan={floorplan}
+            nodes={nodes}
+            band={band}
+            displayCoverage={displayCoverage}
+            roomMetrics={metrics.rooms}
+            displayMode={state.displayMode}
+            playing={state.playing}
+            isDark={isDark}
+            toolMode={state.toolMode}
+            paintMaterial={state.paintMaterial}
+            selectedRoomId={activeRoomId}
+            hoverRay={hoverRay}
+            canUndo={state.wallHistory.length > 0}
+            canResetWalls={Object.keys(state.wallOverrides).length > 0 || state.customWalls.length > 0}
+            onMoveNode={handleMoveNode}
+            onPaintWall={handlePaintWall}
+            onAddWall={handleAddWall}
+            onUndoWall={handleUndoWall}
+            onResetWalls={handleResetWalls}
+            onSelectRoom={handleSelectRoom}
+            onHover={handleHover}
+            onToolModeChange={handleToolMode}
+            onPaintMaterialChange={handlePaintMaterial}
+          />
+        )}
 
         <InspectorRail
           state={state}
@@ -174,6 +238,7 @@ export default function App() {
           onToggleCompare={handleToggleCompare}
           onSelectRoom={handleSelectRoom}
           onCalibrationChange={handleCalibrationChange}
+          onExportReport={handleExportReport}
         />
       </div>
 

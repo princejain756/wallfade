@@ -1,11 +1,12 @@
 import { useEffect, type ReactNode } from 'react';
-import { Activity, Box, Moon, Pause, Play, RotateCw, Sun, X } from 'lucide-react';
+import { Activity, Box, Check, Moon, Pause, Play, RotateCw, Share2, Sun, X } from 'lucide-react';
 import type { PhysicsSelfTestResult } from '../core/optimizer';
 import type { FreqBandGhz } from '../core/types';
 import {
   BAND_OPTIONS, DISPLAY_OPTIONS, PRESET_OPTIONS,
   type DisplayMode, type StudioState,
 } from '../state/studioState';
+import type { ViewMode } from '../state/urlState';
 
 function SegmentButton({ active, onClick, title, children }: {
   active: boolean; onClick: () => void; title?: string; children: ReactNode;
@@ -16,7 +17,7 @@ function SegmentButton({ active, onClick, title, children }: {
       onClick={onClick}
       title={title}
       aria-pressed={active}
-      className={`inline-flex h-[26px] items-center gap-1 rounded-[4px] px-2.5 text-[11.5px] font-medium whitespace-nowrap transition-colors ${
+      className={`inline-flex h-[25px] items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium whitespace-nowrap transition-colors ${
         active
           ? 'bg-panel text-ink shadow-[0_1px_2px_rgba(17,24,39,0.10)]'
           : 'text-muted hover:text-ink'
@@ -38,24 +39,29 @@ function SegGroup({ label, children }: { label: string; children: ReactNode }) {
 export interface TopBarProps {
   state: StudioState;
   isDark: boolean;
+  viewMode: ViewMode;
   selfTestPassed: number;
   selfTestTotal: number;
+  shareCopied: boolean;
   onPreset: (presetId: string) => void;
   onBand: (band: FreqBandGhz) => void;
   onDisplay: (mode: DisplayMode) => void;
+  onViewMode: (mode: ViewMode) => void;
   onTogglePlaying: () => void;
+  onShare: () => void;
   onOpenSelfTest: () => void;
   onToggleTheme: () => void;
 }
 
 export function TopBar({
-  state, isDark, selfTestPassed, selfTestTotal,
-  onPreset, onBand, onDisplay, onTogglePlaying, onOpenSelfTest, onToggleTheme,
+  state, isDark, viewMode, selfTestPassed, selfTestTotal, shareCopied,
+  onPreset, onBand, onDisplay, onViewMode, onTogglePlaying, onShare, onOpenSelfTest, onToggleTheme,
 }: TopBarProps) {
+  const rightButton = 'inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[5px] border border-hairline bg-panel px-2 text-[11px] font-medium text-ink transition-colors hover:bg-seg';
   return (
-    <header className="flex h-[52px] shrink-0 items-center gap-2 overflow-x-auto border-b border-hairline bg-panel px-3 no-scrollbar">
-      <div className="mr-1 flex shrink-0 items-baseline gap-0.5 pr-1">
-        <span className="text-[15px] font-semibold tracking-[-0.025em] text-ink">Wallfade</span>
+    <header className="no-scrollbar flex h-[50px] shrink-0 items-center gap-1 overflow-x-auto border-b border-hairline bg-panel px-2">
+      <div className="flex shrink-0 items-baseline gap-0.5 pr-0.5">
+        <span className="text-[14px] font-semibold tracking-[-0.025em] text-ink">Wallfade</span>
         <span className="h-[5px] w-[5px] rounded-full bg-crest" aria-hidden="true" />
       </div>
 
@@ -93,40 +99,47 @@ export function TopBar({
         aria-pressed={state.playing}
         aria-label={state.playing ? 'Pause wave animation' : 'Play wave animation'}
         title={state.playing ? 'Pause FDTD wave stepping' : 'Play FDTD wave stepping'}
-        className="inline-flex h-[28px] shrink-0 items-center gap-1.5 rounded-[6px] border border-hairline bg-panel px-2 text-[11.5px] font-medium text-ink transition-colors hover:bg-seg"
+        className={`${rightButton} h-[27px]`}
       >
-        {state.playing ? <Pause size={12} strokeWidth={2.2} /> : <Play size={12} strokeWidth={2.2} />}
+        {state.playing ? <Pause size={11} strokeWidth={2.2} /> : <Play size={11} strokeWidth={2.2} />}
         <span>{state.playing ? 'Pause' : 'Play'}</span>
       </button>
 
       <span className="hairline-divider" aria-hidden="true" />
 
       <SegGroup label="View">
-        <SegmentButton active onClick={() => {}} title="Interactive 2D RF drafting studio">
+        <SegmentButton active={viewMode === '2d'} onClick={() => onViewMode('2d')} title="Interactive 2D RF drafting studio">
           2D Studio
         </SegmentButton>
-        <button
-          type="button"
-          aria-disabled="true"
-          title="3D Cutaway view arrives in Run 3"
-          className="inline-flex h-[26px] cursor-default items-center gap-1.5 rounded-[4px] px-2.5 text-[11.5px] font-medium whitespace-nowrap text-muted"
-        >
+        <SegmentButton active={viewMode === '3d'} onClick={() => onViewMode('3d')} title="Interactive 3D extruded apartment cutaway">
           <Box size={12} strokeWidth={2} aria-hidden="true" />
           3D Cutaway
-          <span className="rounded-[3px] border border-hairline px-1 py-px text-[9px] leading-none font-medium text-muted">Run 3</span>
-        </button>
+        </SegmentButton>
       </SegGroup>
 
-      <div className="ml-auto flex shrink-0 items-center gap-1.5 pl-2">
+      <div className="ml-auto flex shrink-0 items-center gap-1 pl-1">
+        <button
+          type="button"
+          onClick={onShare}
+          title="Copy a shareable link to this exact placement and view"
+          className={rightButton}
+        >
+          {shareCopied ? (
+            <Check size={12} strokeWidth={2.3} aria-hidden="true" className="text-strong" />
+          ) : (
+            <Share2 size={12} strokeWidth={2} aria-hidden="true" />
+          )}
+          <span aria-live="polite">{shareCopied ? 'Copied' : 'Share'}</span>
+        </button>
         <button
           type="button"
           onClick={onOpenSelfTest}
           title="Open engine self-test"
-          className="inline-flex h-[28px] items-center gap-1.5 rounded-[6px] border border-hairline bg-panel px-2.5 text-[11.5px] font-medium text-ink transition-colors hover:bg-seg"
+          className={rightButton}
         >
-          <Activity size={13} strokeWidth={2} aria-hidden="true" />
+          <Activity size={12} strokeWidth={2} aria-hidden="true" />
           Self-Test
-          <span className="numeral inline-flex items-center gap-1 font-mono text-[10.5px] text-muted">
+          <span className="numeral inline-flex items-center gap-1 font-mono text-[10px] text-muted">
             <span className="h-[5px] w-[5px] rounded-full bg-strong" aria-hidden="true" />
             {selfTestPassed}/{selfTestTotal}
           </span>
@@ -136,9 +149,9 @@ export function TopBar({
           onClick={onToggleTheme}
           aria-label={isDark ? 'Switch to Daylight drafting theme' : 'Switch to Dark RF Lab theme'}
           title={isDark ? 'Daylight drafting bench' : 'Dark RF Lab'}
-          className="grid h-[28px] w-[28px] place-items-center rounded-[6px] border border-hairline bg-panel text-ink transition-colors hover:bg-seg"
+          className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-[5px] border border-hairline bg-panel text-ink transition-colors hover:bg-seg"
         >
-          {isDark ? <Sun size={14} strokeWidth={2} /> : <Moon size={14} strokeWidth={2} />}
+          {isDark ? <Sun size={13} strokeWidth={2} /> : <Moon size={13} strokeWidth={2} />}
         </button>
       </div>
     </header>

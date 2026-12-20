@@ -1,4 +1,4 @@
-import { Cable, Crosshair, RotateCcw, Wifi } from 'lucide-react';
+import { Cable, Crosshair, Download, RotateCcw, Wifi } from 'lucide-react';
 import type { CoverageMetrics } from '../core/optimizer';
 import { rssiToQuality } from '../core/rfEngine';
 import type { Floorplan } from '../core/types';
@@ -6,6 +6,7 @@ import {
   formatDbm, formatSigned, qualityLabel,
   type BackhaulMode, type MeshBackhaulInfo, type OptimizerMode, type ServingRay, type StudioState,
 } from '../state/studioState';
+import { qualityColor } from './canvasDraw';
 import { PhysicsConsole } from './PhysicsConsole';
 
 export interface InspectorRailProps {
@@ -25,10 +26,7 @@ export interface InspectorRailProps {
   onToggleCompare: () => void;
   onSelectRoom: (roomId: string) => void;
   onCalibrationChange: (roomId: string, raw: string) => void;
-}
-
-function qualityText(rssiDbm: number): string {
-  return rssiDbm >= -60 ? '#059669' : rssiDbm >= -70 ? '#D97706' : '#DC2626';
+  onExportReport: () => void;
 }
 
 const BACKHAUL_STATUS: Record<'healthy' | 'degraded' | 'choked', { label: string; color: string }> = {
@@ -40,7 +38,7 @@ const BACKHAUL_STATUS: Record<'healthy' | 'degraded' | 'choked', { label: string
 export function InspectorRail({
   state, floorplan, metrics, backhaul, consoleRay, consoleSource, consoleRoomName, activeRoomId,
   consoleOpen, onToggleConsole, onOptimizerMode, onBackhaulMode, onOptimize, onToggleCompare,
-  onSelectRoom, onCalibrationChange,
+  onSelectRoom, onCalibrationChange, onExportReport,
 }: InspectorRailProps) {
   const optimizer = state.optimizer;
   const beforeWorst = optimizer?.before.rooms.find((room) => room.roomId === optimizer.beforeWorstRoomId) ?? null;
@@ -48,6 +46,7 @@ export function InspectorRail({
   const gain = optimizer ? optimizer.after.minRoomRssiDbm - optimizer.before.minRoomRssiDbm : 0;
   const meshReady = floorplan.sockets.length >= 2;
   const activeMetric = metrics.rooms.find((room) => room.roomId === activeRoomId) ?? metrics.rooms[0];
+  const sameWorstRoom = optimizer !== null && optimizer.beforeWorstRoomId === optimizer.afterWorstRoomId && beforeWorst !== null && afterWorst !== null;
 
   const segButton = (active: boolean) => `inline-flex h-[27px] flex-1 items-center justify-center gap-1.5 rounded-[5px] px-2 text-[11px] font-medium whitespace-nowrap transition-colors ${
     active ? 'bg-panel text-ink shadow-[0_1px_2px_rgba(17,24,39,0.10)]' : 'text-muted hover:text-ink'
@@ -58,9 +57,17 @@ export function InspectorRail({
       <div className="rail-scroll min-h-0 flex-1 overflow-y-auto max-lg:overflow-visible">
         {/* Placement optimizer */}
         <section aria-labelledby="optimizer-title" className="px-4 pt-3.5 pb-4">
-          <div className="mb-2.5 flex items-baseline justify-between gap-2">
+          <div className="mb-2.5 flex items-center justify-between gap-2">
             <h2 id="optimizer-title" className="text-[12.5px] font-semibold tracking-[-0.01em] text-ink">Placement Optimizer</h2>
-            <span className="text-[10.5px] text-muted">Powered sockets only</span>
+            <button
+              type="button"
+              onClick={onExportReport}
+              title="Download a Markdown RF placement dossier"
+              className="inline-flex h-[24px] shrink-0 items-center gap-1 rounded-[5px] border border-hairline bg-panel px-2 text-[10.5px] font-medium text-ink transition-colors hover:bg-seg"
+            >
+              <Download size={11} strokeWidth={2.1} aria-hidden="true" />
+              Export Report
+            </button>
           </div>
 
           <div role="group" aria-label="Optimizer mode" className="flex items-center gap-1 rounded-[7px] border border-hairline bg-seg p-[2px]">
@@ -122,12 +129,17 @@ export function InspectorRail({
                 </span>
               </div>
               <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 font-mono text-[14px] font-semibold leading-none">
-                <span className="numeral" style={{ color: qualityText(beforeWorst.rssiDbm) }}>{formatDbm(beforeWorst.rssiDbm)} dBm</span>
+                <span className="numeral" style={{ color: qualityColor(beforeWorst.rssiDbm) }}>{formatDbm(beforeWorst.rssiDbm)} dBm</span>
                 <span className="text-[12px] font-normal text-muted" aria-hidden="true">{'\u2192'}</span>
-                <span className="numeral" style={{ color: qualityText(afterWorst.rssiDbm) }}>{formatDbm(afterWorst.rssiDbm)} dBm</span>
+                <span className="numeral" style={{ color: qualityColor(afterWorst.rssiDbm) }}>{formatDbm(afterWorst.rssiDbm)} dBm</span>
               </div>
-              <p className="numeral mt-1.5 font-mono text-[10px] text-muted">
-                {beforeWorst.name} {'\u2192'} {afterWorst.name} · mean {Math.round(optimizer.before.meanRoomMbps)} {'\u2192'} {Math.round(optimizer.after.meanRoomMbps)} Mbps
+              <p className="numeral mt-1.5 font-mono text-[10px] leading-relaxed text-muted">
+                {sameWorstRoom
+                  ? `Worst room (${afterWorst.name}): ${formatDbm(beforeWorst.rssiDbm)} \u2192 ${formatDbm(afterWorst.rssiDbm)} dBm (${formatSigned(gain)} dB)`
+                  : `${beforeWorst.name} (${formatDbm(beforeWorst.rssiDbm)} dBm) \u2192 ${afterWorst.name} (${formatDbm(afterWorst.rssiDbm)} dBm) (${formatSigned(gain)} dB)`}
+              </p>
+              <p className="numeral mt-0.5 font-mono text-[10px] text-muted">
+                Mean throughput {Math.round(optimizer.before.meanRoomMbps)} {'\u2192'} {Math.round(optimizer.after.meanRoomMbps)} Mbps
               </p>
               <p className="mt-1.5 text-[10.5px] leading-snug text-muted">
                 {optimizer.mode === 'mesh'
@@ -155,8 +167,8 @@ export function InspectorRail({
           {!optimizer && (
             <p className="mt-2 text-[10.5px] leading-relaxed text-muted">
               {state.meshEnabled
-                ? 'Finds the minimax powered primary socket, then places Node 2 where the backhaul and worst room hold up. Then use Compare Before to flip back.'
-                : 'Snaps the router to the powered socket that lifts the worst room the most. Then use Compare Before to flip back.'}
+                ? 'Powered sockets only. Finds the minimax primary socket, then places Node 2 where the backhaul and worst room hold up. Then use Compare Before to flip back.'
+                : 'Powered sockets only. Snaps the router to the socket that lifts the worst room the most. Then use Compare Before to flip back.'}
             </p>
           )}
 
@@ -229,7 +241,7 @@ export function InspectorRail({
             <tbody>
               {metrics.rooms.map((room) => {
                 const quality = rssiToQuality(room.rssiDbm);
-                const color = qualityText(room.rssiDbm);
+                const color = qualityColor(room.rssiDbm);
                 const selected = room.roomId === activeRoomId;
                 return (
                   <tr
@@ -237,13 +249,13 @@ export function InspectorRail({
                     onClick={() => onSelectRoom(room.roomId)}
                     className={`cursor-pointer border-b border-hairline/60 transition-colors last:border-b-0 ${selected ? 'bg-crest-soft' : 'hover:bg-seg'}`}
                   >
-                    <td className="max-w-0 py-[7px] pr-1">
+                    <td className="py-[7px] pr-2">
                       <button
                         type="button"
                         onClick={() => onSelectRoom(room.roomId)}
                         aria-pressed={selected}
                         title={`Select ${room.name} for the physics console`}
-                        className="block w-full truncate text-left text-[11px] font-medium text-ink"
+                        className="block w-full whitespace-nowrap text-left text-[11px] font-medium text-ink"
                       >
                         {room.name}
                       </button>
@@ -281,11 +293,6 @@ export function InspectorRail({
           onCalibrationChange={onCalibrationChange}
         />
       </div>
-
-      <footer className="shrink-0 border-t border-hairline bg-seg px-4 py-2.5 text-[10px] leading-relaxed text-muted">
-        <p>Illustrative 2D FDTD wave propagation paired with deterministic ITU-R P.2040-3 ray-cast dBm math</p>
-        <p className="mt-0.5">Calibrated apartment losses are synthetic estimates, not a site survey. Runs locally, no uploads.</p>
-      </footer>
     </aside>
   );
 }

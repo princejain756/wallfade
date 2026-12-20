@@ -5,6 +5,7 @@ import {
   calibrationResidual, formatDbm, formatSigned, materialShortName, parseCalibration, qualityLabel, wallThicknessCm,
   type ServingRay,
 } from '../state/studioState';
+import { qualityColor } from './canvasDraw';
 
 export interface PhysicsConsoleProps {
   floorplan: Floorplan;
@@ -33,7 +34,7 @@ export function PhysicsConsole({
   const budget = consoleRay.budget;
   const wallById = new Map<string, WallSegment>(floorplan.walls.map((wall) => [wall.id, wall]));
   const quality = rssiToQuality(budget.finalRssiDbm);
-  const accent = quality === 'strong' ? '#059669' : quality === 'fair' ? '#D97706' : '#DC2626';
+  const accent = qualityColor(budget.finalRssiDbm);
   const nodeLabel = consoleRay.nodeId === 'satellite' ? 'Node 2 · Mesh' : 'Node 1 · Router';
   const rawCalibration = calibrationByRoom[selectedRoomId] ?? '';
   const measured = parseCalibration(rawCalibration);
@@ -191,11 +192,17 @@ export function PhysicsConsole({
             )}
           </div>
 
-          <p className="text-[10.5px] leading-relaxed text-muted">
-            dBm &amp; Mbps use deterministic ITU-R P.2040-3 multi-wall ray-casting; animated waves illustrate real-time reflection &amp; doorway diffraction on a 256×200 CFL-locked FDTD grid.
-          </p>
         </div>
       )}
+
+      <footer className="mt-3 border-t border-hairline pt-2.5 text-[10px] leading-relaxed text-muted">
+        <p>
+          Illustrative 2D FDTD wave propagation paired with deterministic ITU-R P.2040-3 ray-cast dBm math. Animated waves are a scalar visual aid, not a GHz-resolved electromagnetic simulation, in both 2D Studio and 3D Cutaway.
+        </p>
+        <p className="mt-0.5">
+          Calibrated apartment losses are synthetic estimates, not a site survey. Runs locally, no uploads.
+        </p>
+      </footer>
     </section>
   );
 }

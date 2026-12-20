@@ -1,0 +1,174 @@
+import { getPreset } from '../core/presets';
+import type { FreqBandGhz, Point2D, WallMaterial } from '../core/types';
+import { createStudioState, type BackhaulMode, type DisplayMode, type StudioState } from './studioState';
+
+export type ViewMode = '2d' | '3d';
+
+export interface SharePayload {
+  presetId: string;
+  band: FreqBandGhz;
+  viewMode: ViewMode;
+  displayMode: DisplayMode;
+  primary: Point2D;
+  satellite: Point2D | null;
+  meshEnabled: boolean;
+  backhaulMode: BackhaulMode;
+  wallOverrides: Record<string, WallMaterial>;
+}
+
+const BANDS: readonly FreqBandGhz[] = [2.4, 5, 6];
+const VIEW_MODES: readonly ViewMode[] = ['2d', '3d'];
+const DISPLAY_MODES: readonly DisplayMode[] = ['hybrid', 'heatmap', 'waves'];
+const BACKHAUL_MODES: readonly BackhaulMode[] = ['wireless', 'wired'];
+const WALL_MATERIALS: readonly WallMaterial[] = [
+  'concrete_rcc', 'brick', 'plasterboard', 'glass', 'wood_door', 'metal', 'open_doorway',
+];
+const HASH_PREFIX = '#s=';
+
+function encodeBase64Url(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function decodeBase64Url(payload: string): string | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(payload)) return null;
+  try {
+    const padded = payload.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (payload.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isWallMaterial(value: unknown): value is WallMaterial {
+  return typeof value === 'string' && (WALL_MATERIALS as readonly string[]).includes(value);
+}
+
+function readPoint(value: unknown, widthM: number, heightM: number): Point2D | null {
+  if (!isRecord(value) || !isFiniteNumber(value.x) || !isFiniteNumber(value.y)) return null;
+  if (value.x < 0 || value.x > widthM || value.y < 0 || value.y > heightM) return null;
+  return { x: value.x, y: value.y };
+}
+
+export function encodeShareHash(payload: SharePayload): string {
+  const compact = {
+    p: payload.presetId,
+    b: payload.band,
+    v: payload.viewMode,
+    d: payload.displayMode,
+    x: Math.round(payload.primary.x * 1000) / 1000,
+    y: Math.round(payload.primary.y * 1000) / 1000,
+    s: payload.satellite ? [Math.round(payload.satellite.x * 1000) / 1000, Math.round(payload.satellite.y * 1000) / 1000] : null,
+    m: payload.meshEnabled,
+    h: payload.backhaulMode,
+    w: payload.wallOverrides,
+  };
+  return `${HASH_PREFIX}${encodeBase64Url(JSON.stringify(compact))}`;
+}
+
+export function decodeShareHash(hash: string): SharePayload | null {
+  if (typeof hash !== 'string') return null;
+  const trimmed = hash.startsWith('#') ? hash : `#${hash}`;
+  if (!trimmed.startsWith(HASH_PREFIX)) return null;
+  const encoded = trimmed.slice(HASH_PREFIX.length);
+  if (encoded.length === 0) return null;
+  const json = decodeBase64Url(encoded);
+  if (json === null) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed)) return null;
+
+  const presetId = parsed.p;
+  if (typeof presetId !== 'string') return null;
+  let preset;
+  try {
+    preset = getPreset(presetId);
+  } catch {
+    return null;
+  }
+  if (parsed.b !== 2.4 && parsed.b !== 5 && parsed.b !== 6) return null;
+  const band = parsed.b as FreqBandGhz;
+  if (typeof parsed.v !== 'string' || !(VIEW_MODES as readonly string[]).includes(parsed.v)) return null;
+  if (typeof parsed.d !== 'string' || !(DISPLAY_MODES as readonly string[]).includes(parsed.d)) return null;
+  if (typeof parsed.h !== 'string' || !(BACKHAUL_MODES as readonly string[]).includes(parsed.h)) return null;
+  if (typeof parsed.m !== 'boolean') return null;
+  if (!Array.isArray(parsed.s) && parsed.s !== null) return null;
+
+  const primary = readPoint({ x: parsed.x, y: parsed.y }, preset.widthM, preset.heightM);
+  if (!primary) return null;
+
+  let satellite: Point2D | null = null;
+  if (parsed.s !== null) {
+    const tuple = parsed.s as unknown[];
+    if (tuple.length !== 2 || !isFiniteNumber(tuple[0]) || !isFiniteNumber(tuple[1])) return null;
+    satellite = readPoint({ x: tuple[0], y: tuple[1] }, preset.widthM, preset.heightM);
+    if (!satellite) return null;
+  }
+  // A mesh flag without a satellite (or a stray satellite on a single-router link) is inconsistent.
+  if (parsed.m && !satellite) return null;
+  if (!parsed.m && satellite) return null;
+
+  if (!isRecord(parsed.w)) return null;
+  const presetWallIds = new Set(preset.walls.map((wall) => wall.id));
+  const wallOverrides: Record<string, WallMaterial> = {};
+  for (const [wallId, material] of Object.entries(parsed.w)) {
+    if (!presetWallIds.has(wallId) || !isWallMaterial(material)) return null;
+    wallOverrides[wallId] = material;
+  }
+
+  return {
+    presetId,
+    band,
+    viewMode: parsed.v as ViewMode,
+    displayMode: parsed.d as DisplayMode,
+    primary,
+    satellite,
+    meshEnabled: parsed.m,
+    backhaulMode: parsed.h as BackhaulMode,
+    wallOverrides,
+  };
+}
+
+export function sharePayloadFromState(state: StudioState, viewMode: ViewMode): SharePayload {
+  return {
+    presetId: state.presetId,
+    band: state.band,
+    viewMode,
+    displayMode: state.displayMode,
+    primary: { ...state.primary },
+    satellite: state.satellite ? { ...state.satellite } : null,
+    meshEnabled: state.meshEnabled,
+    backhaulMode: state.backhaulMode,
+    wallOverrides: { ...state.wallOverrides },
+  };
+}
+
+export function studioStateFromShare(payload: SharePayload): StudioState {
+  const base = createStudioState(payload.presetId);
+  return {
+    ...base,
+    band: payload.band,
+    displayMode: payload.displayMode,
+    primary: { ...payload.primary },
+    satellite: payload.satellite ? { ...payload.satellite } : null,
+    meshEnabled: payload.meshEnabled,
+    backhaulMode: payload.backhaulMode,
+    wallOverrides: { ...payload.wallOverrides },
+  };
+}

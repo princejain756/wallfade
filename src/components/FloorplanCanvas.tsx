@@ -8,7 +8,7 @@ import {
   type DisplayMode, type ServingRay, type ToolMode,
 } from '../state/studioState';
 import {
-  drawLabelPill, drawPuck, drawWall, fitText, gradeComposite, qualityColor, roundRect, wallDisplayWidth, wallStyle,
+  QUALITY_LEGEND, drawLabelPill, drawPuck, drawWall, fitText, gradeComposite, qualityColor, roundRect, wallDisplayWidth, wallStyle,
 } from './canvasDraw';
 
 export interface FloorplanCanvasProps {
@@ -38,13 +38,6 @@ export interface FloorplanCanvasProps {
 }
 
 interface DraftWall { start: Point2D; current: Point2D }
-
-const LEGEND: ReadonlyArray<{ label: string; color: string }> = [
-  { label: 'Strong \u2265 \u221260', color: '#059669' },
-  { label: 'Fair \u2265 \u221270', color: '#D97706' },
-  { label: 'Weak \u2265 \u221280', color: '#DC2626' },
-  { label: 'Dead < \u221280 dBm', color: '#DC2626' },
-];
 
 const SWATCH: Record<WallMaterial, string> = {
   concrete_rcc: '#1F2937',
@@ -657,9 +650,17 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
     <section className="bench-grid relative flex min-h-0 flex-1 flex-col overflow-hidden max-lg:h-[62vh] max-lg:flex-none max-lg:min-h-[400px]">
       <div className="pointer-events-none absolute inset-x-4 top-3 z-10 flex items-start justify-between gap-3">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[6px] border border-hairline bg-panel/85 px-2.5 py-1.5 text-[10.5px] font-medium text-muted backdrop-blur-[2px]">
-          {LEGEND.map((entry) => (
+          {QUALITY_LEGEND.map((entry) => (
             <span key={entry.label} className="numeral inline-flex items-center gap-1.5 whitespace-nowrap">
-              <span className="h-[6px] w-[6px] rounded-full" style={{ backgroundColor: entry.color }} aria-hidden="true" />
+              {entry.gradient ? (
+                <span
+                  className="h-[6px] w-[14px] rounded-full"
+                  style={{ backgroundImage: entry.gradient }}
+                  aria-hidden="true"
+                />
+              ) : (
+                <span className="h-[6px] w-[6px] rounded-full" style={{ backgroundColor: entry.color }} aria-hidden="true" />
+              )}
               {entry.label}
             </span>
           ))}

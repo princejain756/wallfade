@@ -3,9 +3,22 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f2f5f8" />
-    <meta name="description" content="Wallfade local Wi-Fi physics engine self-tests. Illustrative waves and deterministic calibrated ray-cast estimates." />
-    <title>Wallfade | Physics checks</title>
+    <meta name="theme-color" content="#eceff4" />
+    <meta
+      name="description"
+      content="Wallfade: 2D architectural RF drafting studio. Illustrative FDTD wave propagation with deterministic ITU-R P.2040-3 ray-cast dBm estimates and socket-constrained router placement."
+    />
+    <title>Wallfade | 2D RF Drafting Studio</title>
+    <script>
+      (function () {
+        try {
+          if (localStorage.getItem('wallfade-theme') === 'dark') {
+            document.documentElement.classList.add('dark');
+            document.documentElement.style.colorScheme = 'dark';
+          }
+        } catch (error) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

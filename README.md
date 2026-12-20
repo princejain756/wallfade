@@ -39,9 +39,17 @@ The animated wave rings come from a 256x200 CFL-locked 2D scalar FDTD solver run
 
 ## Built with Kepler
 
-Wallfade was built during **First Orbit: Build using Kepler** (AiChargeLabs) using `KeplerCrew 8.6.17-beta.2`:
+Wallfade was built during **First Orbit: Build using Kepler** (AiChargeLabs) using `KeplerCrew 8.6.17-beta.2` (`Apex V8.5.30`):
 
-- 4 of 4 hackathon runs used (`moderate` mode, Run 3 finished with `loss: 0.0` in `364s`).
+| Stage | Run / Commit | Details | Result |
+| :--- | :--- | :--- | :--- |
+| Run 1 & 2 | `apex_20261221_010305_097e97` (deep, `912s`), `apex_20261221_012305_add557` (moderate, `146s`) | Core ITU-R P.2040-3 RF engine, FDTD wave solver, apartment presets, minimax optimizer (merged in `28c4ede`, `+5,008` lines) | Aborted at P3 |
+| Run 3 | `apex_20261221_015907_a85bfd` (moderate, `opencode/deepseek-v4.1-flash-free`, `364s`) | Interactive 2D drafting studio, wave canvas, optimizer rail, physics console (`1b03abc`, `+3,104` lines) | `loss: 0.0` |
+| Run 4 | `apex_20261221_020907_d791d0` (moderate, `opencode/deepseek-v4.1-flash-free`, `732s`) | Three.js 3D cutaway view, bilinear wave rendering, URL hash sharing, Markdown RF report export, 102 Vitest tests (`88a04da`, `+1,709` lines), plus `kepler-start.cmd` and `kepler-start.command` | `loss: 0.05` |
+| Post-run polish | `e661dec` (`+870 / -233` lines) | 6 local Draco-compressed Meshy AI Pro (`meshy-6-lite`) PBR 3D models (`585 KB` total), soft shadows, warm oak plank floor textures, refined translucent RF overlays, and 103 total passing tests | Done |
+
+The core RF engine, 2D studio, 3D cutaway, and 102 tests were built in 4 KeplerCrew runs, followed by one transparent post-run 3D furniture, shadow, and material polish pass.
+
 - 103 passing Vitest tests across 6 suites (`rf`, `fdtd`, `optimizer`, `physics`, `studio`, `run4`), including a 7-check live in-app self-test.
 - 0 external network requests at runtime; bundled Inter and JetBrains Mono fonts plus local Draco-compressed Meshy PBR 3D furniture and Wi-Fi 6E router assets.
 - Shareable `#s=` URL hashes and 1-click Markdown RF report export.

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Armchair, Box, Compass, Layers, Orbit } from 'lucide-react';
+import { Armchair, Box, Compass, Layers, Orbit, Pause, Play } from 'lucide-react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
@@ -10,7 +10,7 @@ import { getFurnitureForPreset, type FurnitureAssetKey } from '../core/furniture
 import type { RoomMetric } from '../core/optimizer';
 import { computeBackhaulBeam, computeWallTransforms, WALL_HEIGHT_CUTAWAY, WALL_HEIGHT_FULL, type WallHeightMode } from '../core/scene3d';
 import type { BackhaulStatus, CoverageGrid, Floorplan, FreqBandGhz, Point2D, RouterNode, WallMaterial } from '../core/types';
-import { formatDbm, type DisplayMode, type MeshBackhaulInfo } from '../state/studioState';
+import { DISPLAY_OPTIONS, formatDbm, type DisplayMode, type MeshBackhaulInfo } from '../state/studioState';
 import { FDTD_HEIGHT, FDTD_WIDTH, gradeComposite, QUALITY_LEGEND, qualityColor } from './canvasDraw';
 
 export interface Apartment3DViewProps {
@@ -23,6 +23,8 @@ export interface Apartment3DViewProps {
   playing: boolean;
   isDark: boolean;
   backhaul: MeshBackhaulInfo | null;
+  onDisplay: (mode: DisplayMode) => void;
+  onTogglePlaying: () => void;
   onMoveNode?: (nodeId: 'primary' | 'satellite', position: Point2D) => void;
   onSwitchTo2D: () => void;
 }
@@ -204,7 +206,7 @@ function architecturalWallPalette(material: WallMaterial, isDark: boolean): { co
 }
 
 function aspectDistScale(aspect: number): number {
-  return aspect < 1.1 ? Math.min(2.95, 2.15 / Math.max(aspect, 0.5)) : 1;
+  return aspect < 1.05 ? Math.min(1.48, 1.08 / Math.max(aspect, 0.65)) : 1;
 }
 
 function isoView(plan: Floorplan, aspect = 1.4): { pos: THREE.Vector3; target: THREE.Vector3 } {
@@ -257,6 +259,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
   const { floorplan, roomMetrics, onSwitchTo2D } = props;
   const mountRef = useRef<HTMLDivElement | null>(null);
   const badgeEls = useRef<Map<string, HTMLDivElement | null>>(new Map());
+  const nodeBadgeEls = useRef<Map<string, HTMLDivElement | null>>(new Map());
   const engineRef = useRef<FdtdWaveEngine | null>(null);
   const rebuildRef = useRef(true);
   const latestRef = useRef(props);
@@ -338,7 +341,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
     const benchColor = props.isDark ? 0x0d121a : 0xe9edf2;
     scene.background = new THREE.Color(benchColor);
 
-    const camera = new THREE.PerspectiveCamera(size.w / size.h < 1 ? 54 : 38, size.w / size.h, 0.1, 240);
+    const camera = new THREE.PerspectiveCamera(size.w / size.h < 1 ? 45 : 38, size.w / size.h, 0.1, 240);
     const initialIso = isoView(props.floorplan, size.w / size.h);
     camera.position.copy(initialIso.pos);
 
@@ -414,7 +417,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       rawHeatCtx.putImageData(textureImage, 0, 0);
       // Soft anti-aliasing pass kills diagonal RF grid staircase artifacts cleanly.
       textureCtx.clearRect(0, 0, FDTD_WIDTH, FDTD_HEIGHT);
-      textureCtx.filter = displayMode === 'waves' ? 'none' : 'blur(4.5px)';
+      textureCtx.filter = displayMode === 'heatmap' ? 'blur(2.5px)' : 'none';
       textureCtx.drawImage(rawHeatCanvas, 0, 0, FDTD_WIDTH, FDTD_HEIGHT);
       textureCtx.filter = 'none';
       heatTexture.needsUpdate = true;
@@ -471,8 +474,8 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       slab.receiveShadow = true;
       world.add(slab);
 
-      // Translucent calibrated RF plane draped lightly above warm oak planks + soft shadows.
-      const heatOpacity = current.displayMode === 'waves' ? 0.84 : (dark ? 0.42 : 0.36);
+      // Calibrated RF heatmap + FDTD wave plane draped clearly above warm oak planks + soft shadows.
+      const heatOpacity = current.displayMode === 'waves' ? 0.88 : (dark ? 0.72 : 0.64);
       const heatPlane = new THREE.Mesh(
         new THREE.PlaneGeometry(plan.widthM, plan.heightM),
         new THREE.MeshBasicMaterial({
@@ -733,7 +736,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       size.w = w;
       size.h = h;
       const aspect = w / h;
-      camera.fov = aspect < 1 ? 54 : 38;
+      camera.fov = aspect < 1 ? 45 : 38;
       camera.aspect = aspect;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h, false);
@@ -751,18 +754,18 @@ export function Apartment3DView(props: Apartment3DViewProps) {
 
     const ROOM_BADGE_ANCHORS: Readonly<Record<string, Readonly<Record<string, [number, number]>>>> = {
       'mivan-2bhk': {
-        foyer: [1.2, 2.25],
-        living: [8.45, 2.1],
-        kitchen: [1.55, 7.65],
-        hallway: [4.55, 4.4],
-        master: [4.25, 6.15],
+        foyer: [1.25, 2.2],
+        living: [8.65, 2.0],
+        kitchen: [1.75, 7.5],
+        hallway: [3.65, 4.35],
+        master: [4.25, 6.2],
         study: [8.3, 6.1],
       },
       'concrete-3bhk': {
-        living: [2.5, 1.65],
-        kitchen: [6.8, 2.55],
+        living: [2.5, 1.75],
+        kitchen: [6.8, 2.75],
         utility: [11.0, 2.0],
-        hallway: [5.4, 4.4],
+        hallway: [5.8, 4.1],
         'bedroom-1': [2.25, 6.65],
         'bedroom-2': [6.75, 6.65],
         'bedroom-3': [11.25, 6.65],
@@ -819,6 +822,21 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       for (const badge of visible) {
         badge.el.style.opacity = '1';
         badge.el.style.transform = `translate(${badge.sx.toFixed(1)}px, ${badge.sy.toFixed(1)}px) translate(-50%, -50%)`;
+      }
+      // Project Node 1 / Node 2 router labels cleanly above each physical 3D node.
+      for (const node of latestRef.current.nodes) {
+        const nel = nodeBadgeEls.current.get(node.id);
+        if (!nel) continue;
+        projected.set(node.position.x, 0.72, node.position.y).project(camera);
+        const onScreen = projected.z < 1 && projected.x > -1.15 && projected.x < 1.15 && projected.y > -1.15 && projected.y < 1.15;
+        if (!onScreen) {
+          nel.style.opacity = '0';
+          continue;
+        }
+        const nx = Math.max(46, Math.min(size.w - 46, (projected.x * 0.5 + 0.5) * size.w));
+        const ny = Math.max(minY, Math.min(maxY, (-projected.y * 0.5 + 0.5) * size.h));
+        nel.style.opacity = '1';
+        nel.style.transform = `translate(${nx.toFixed(1)}px, ${ny.toFixed(1)}px) translate(-50%, -50%)`;
       }
     };
 
@@ -937,8 +955,35 @@ export function Apartment3DView(props: Apartment3DViewProps) {
                 </span>
               ))}
             </div>
-            <div className="numeral hidden shrink-0 rounded-[6px] border border-hairline bg-panel/85 px-2.5 py-1.5 font-mono text-[10.5px] text-muted backdrop-blur-[2px] md:block">
-              {floorplan.name} · {floorplan.widthM} × {floorplan.heightM} m
+            <div className="pointer-events-auto flex shrink-0 items-center gap-1">
+              <div role="group" aria-label="Display mode" className="inline-flex items-center rounded-[6px] border border-hairline bg-panel/90 p-[2px] backdrop-blur-[2px]">
+                {DISPLAY_OPTIONS.map((mode) => (
+                  <button
+                    key={mode.value}
+                    type="button"
+                    aria-pressed={props.displayMode === mode.value}
+                    onClick={() => props.onDisplay(mode.value)}
+                    className={`inline-flex h-[22px] items-center rounded-[4px] px-2 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                      props.displayMode === mode.value ? 'bg-ink text-bench' : 'text-muted hover:text-ink'
+                    }`}
+                  >
+                    {mode.value === 'hybrid' ? 'Hybrid' : mode.value === 'heatmap' ? 'Heatmap' : 'Waves'}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={props.onTogglePlaying}
+                aria-pressed={props.playing}
+                aria-label={props.playing ? 'Pause wave animation' : 'Play wave animation'}
+                title={props.playing ? 'Pause FDTD wave animation' : 'Play FDTD wave animation'}
+                className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-[6px] border border-hairline bg-panel/90 text-ink backdrop-blur-[2px] transition-colors hover:bg-seg"
+              >
+                {props.playing ? <Pause size={11} strokeWidth={2.2} /> : <Play size={11} strokeWidth={2.2} />}
+              </button>
+              <div className="numeral hidden shrink-0 rounded-[6px] border border-hairline bg-panel/85 px-2.5 py-1.5 font-mono text-[10px] text-muted backdrop-blur-[2px] xl:block">
+                {floorplan.widthM} × {floorplan.heightM} m
+              </div>
             </div>
           </div>
 
@@ -966,6 +1011,31 @@ export function Apartment3DView(props: Apartment3DViewProps) {
                       <span className="max-sm:hidden"> dBm</span>
                     </span>
                     <span className={`numeral max-sm:hidden font-mono text-[9.5px] ${props.isDark ? 'font-medium text-slate-100' : 'font-semibold text-slate-900'}`}>{Math.round(metric.mbps)} Mbps</span>
+                  </div>
+                </div>
+              );
+            })}
+            {props.nodes.map((node) => {
+              const isPrimary = node.id !== 'satellite';
+              return (
+                <div
+                  key={`node-${node.id}`}
+                  ref={(el) => {
+                    if (el) nodeBadgeEls.current.set(node.id, el);
+                    else nodeBadgeEls.current.delete(node.id);
+                  }}
+                  className="absolute left-0 top-0 select-none whitespace-nowrap opacity-0"
+                  style={{ willChange: 'transform' }}
+                >
+                  <div
+                    className={`flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-semibold shadow-[0_2px_8px_rgba(8,12,18,0.28)] ${
+                      isPrimary
+                        ? 'border-crest bg-panel/95 text-crest'
+                        : 'border-emerald-400/70 bg-panel/95 text-emerald-400'
+                    }`}
+                  >
+                    <span className={`h-[5px] w-[5px] rounded-full ${isPrimary ? 'bg-crest' : 'bg-emerald-400'}`} aria-hidden="true" />
+                    {isPrimary ? 'Node 1 · Router' : 'Node 2 · Mesh'}
                   </div>
                 </div>
               );

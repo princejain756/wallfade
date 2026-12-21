@@ -21,9 +21,9 @@ export interface QualityLegendEntry {
 }
 
 export const QUALITY_LEGEND: ReadonlyArray<QualityLegendEntry> = [
-  { label: 'Strong \u2265 \u221260 dBm', color: '#059669' },
-  { label: 'Fair \u221260 to \u221270', color: '#10B981', gradient: 'linear-gradient(90deg, #10B981, #EAB308)' },
-  { label: 'Weak \u221270 to \u221280', color: '#F59E0B', gradient: 'linear-gradient(90deg, #F59E0B, #F97316)' },
+  { label: 'Strong \u2265 \u221260', color: '#059669' },
+  { label: 'Fair \u221260\u2026\u221270', color: '#CA8A04', gradient: 'linear-gradient(90deg, #10B981, #EAB308)' },
+  { label: 'Weak \u221270\u2026\u221280', color: '#EA580C', gradient: 'linear-gradient(90deg, #F59E0B, #F97316)' },
   { label: 'Dead < \u221280 dBm', color: '#DC2626' },
 ];
 
@@ -53,8 +53,8 @@ export function qualityColor(rssiDbm: number, isDark = false): string {
     return '#F87171';
   }
   if (rssiDbm >= -60) return '#059669';
-  if (rssiDbm >= -70) return '#0D9488';
-  if (rssiDbm >= -80) return '#D97706';
+  if (rssiDbm >= -70) return '#B45309';
+  if (rssiDbm >= -80) return '#EA580C';
   return '#DC2626';
 }
 

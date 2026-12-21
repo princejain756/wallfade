@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { Image as ImageIcon, Move, Pencil, RotateCcw, Trash2, Undo2 } from 'lucide-react';
+import { Image as ImageIcon, Move, Pause, Pencil, Play, RotateCcw, Trash2, Undo2 } from 'lucide-react';
 import { FdtdWaveEngine, renderCompositeToRgba } from '../core/fdtdWave';
 import type { RoomMetric } from '../core/optimizer';
 import type { CoverageGrid, Floorplan, FreqBandGhz, Point2D, RouterNode, WallMaterial, WallSegment } from '../core/types';
 import {
-  WALL_MATERIALS, findRoomAt, findSocketAt, formatDbm, snapToPlan,
+  DISPLAY_OPTIONS, WALL_MATERIALS, findRoomAt, findSocketAt, formatDbm, snapToPlan,
   type DisplayMode, type ServingRay, type ToolMode,
 } from '../state/studioState';
 import {
@@ -26,6 +26,8 @@ export interface FloorplanCanvasProps {
   hoverRay: ServingRay | null;
   canUndo: boolean;
   canResetWalls: boolean;
+  onDisplay: (mode: DisplayMode) => void;
+  onTogglePlaying: () => void;
   onMoveNode: (nodeId: 'primary' | 'satellite', position: Point2D) => void;
   onPaintWall: (wallId: string, material: WallMaterial) => void;
   onAddWall: (start: Point2D, end: Point2D, material: WallMaterial) => void;
@@ -243,8 +245,8 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
         gradeComposite(imageData.data, displayCoverage, engine.field, ew, eh, displayMode, isDark);
         octx.putImageData(imageData, 0, 0);
         ctx.save();
-        ctx.globalAlpha = displayMode === 'waves' ? 0.92 : (isDark ? 0.62 : 0.48);
-        ctx.filter = displayMode === 'waves' ? 'none' : 'blur(4.5px)';
+        ctx.globalAlpha = displayMode === 'waves' ? 0.94 : (isDark ? 0.72 : 0.58);
+        ctx.filter = displayMode === 'heatmap' ? 'blur(2px)' : 'none';
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(offscreen, 0, 0, W, H);
@@ -684,10 +686,10 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
 
   return (
     <section className="bench-grid relative flex min-h-0 flex-1 flex-col overflow-hidden max-lg:h-[62vh] max-lg:flex-none max-lg:min-h-[400px]">
-      <div className="pointer-events-none absolute inset-x-4 top-3 z-10 flex items-start justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[6px] border border-hairline bg-panel/85 px-2.5 py-1.5 text-[10.5px] font-medium text-muted backdrop-blur-[2px]">
+      <div className="pointer-events-none absolute inset-x-4 top-3 z-10 flex flex-wrap items-start justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-[6px] border border-hairline bg-panel/85 px-2.5 py-1.5 text-[10px] font-medium text-muted backdrop-blur-[2px]">
           {QUALITY_LEGEND.map((entry) => (
-            <span key={entry.label} className="numeral inline-flex items-center gap-1.5 whitespace-nowrap">
+            <span key={entry.label} className="numeral inline-flex items-center gap-1 whitespace-nowrap">
               {entry.gradient ? (
                 <span
                   className="h-[6px] w-[14px] rounded-full"
@@ -700,9 +702,43 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
               {entry.label}
             </span>
           ))}
+          <span className="hidden h-3 w-px bg-hairline md:inline-block" aria-hidden="true" />
+          <span className="hidden items-center gap-1 whitespace-nowrap md:inline-flex">
+            <span className="h-[4px] w-[10px] rounded-[1px] bg-[#1F2937]" aria-hidden="true" /> RCC
+          </span>
+          <span className="hidden items-center gap-1 whitespace-nowrap md:inline-flex">
+            <span className="h-[4px] w-[10px] rounded-[1px] bg-[#D97706]" aria-hidden="true" /> Door
+          </span>
+          <span className="hidden items-center gap-1 whitespace-nowrap md:inline-flex">
+            <span className="h-[7px] w-[7px] rounded-full border border-muted bg-panel" aria-hidden="true" /> Socket
+          </span>
         </div>
-        <div className="numeral hidden shrink-0 rounded-[6px] border border-hairline bg-panel/85 px-2.5 py-1.5 font-mono text-[10.5px] text-muted backdrop-blur-[2px] md:block">
-          {floorplan.name} · {floorplan.widthM} × {floorplan.heightM} m
+        <div className="pointer-events-auto flex shrink-0 items-center gap-1">
+          <div role="group" aria-label="Display mode" className="inline-flex items-center rounded-[6px] border border-hairline bg-panel/90 p-[2px] backdrop-blur-[2px]">
+            {DISPLAY_OPTIONS.map((mode) => (
+              <button
+                key={mode.value}
+                type="button"
+                aria-pressed={props.displayMode === mode.value}
+                onClick={() => props.onDisplay(mode.value)}
+                className={`inline-flex h-[22px] items-center rounded-[4px] px-2 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                  props.displayMode === mode.value ? 'bg-ink text-bench' : 'text-muted hover:text-ink'
+                }`}
+              >
+                {mode.value === 'hybrid' ? 'Hybrid' : mode.value === 'heatmap' ? 'Heatmap' : 'Waves'}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={props.onTogglePlaying}
+            aria-pressed={props.playing}
+            aria-label={props.playing ? 'Pause wave animation' : 'Play wave animation'}
+            title={props.playing ? 'Pause FDTD wave animation' : 'Play FDTD wave animation'}
+            className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-[6px] border border-hairline bg-panel/90 text-ink backdrop-blur-[2px] transition-colors hover:bg-seg"
+          >
+            {props.playing ? <Pause size={11} strokeWidth={2.2} /> : <Play size={11} strokeWidth={2.2} />}
+          </button>
         </div>
       </div>
 

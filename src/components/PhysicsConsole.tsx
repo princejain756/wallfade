@@ -60,6 +60,12 @@ export function PhysicsConsole({
         <span className="text-[10.5px] font-medium text-muted">{open ? 'Hide' : 'Show'}</span>
       </button>
 
+      {!open && (
+        <p className="numeral mt-1 pl-5 font-mono text-[10px] text-muted">
+          {targetRoomName}: {formatDbm(budget.finalRssiDbm)} dBm · {budget.hitWalls.length} {budget.hitWalls.length === 1 ? 'wall' : 'walls'} · Phone calibration
+        </p>
+      )}
+
       {open && (
         <div id="physics-console-body" className="mt-3 space-y-3.5">
           <div>

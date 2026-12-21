@@ -32,7 +32,7 @@ export default function App() {
   const [isDark, setIsDark] = useState<boolean>(() =>
     typeof document !== 'undefined' && document.documentElement.classList.contains('dark'));
   const [hoverPoint, setHoverPoint] = useState<Point2D | null>(null);
-  const [consoleOpen, setConsoleOpen] = useState(true);
+  const [consoleOpen, setConsoleOpen] = useState(false);
   const [selfTestOpen, setSelfTestOpen] = useState(false);
   const [selfTest, setSelfTest] = useState(() => runPhysicsSelfTest());
 
@@ -203,9 +203,7 @@ export default function App() {
         shareStatus={shareStatus}
         onPreset={handlePreset}
         onBand={handleBand}
-        onDisplay={handleDisplay}
         onViewMode={handleViewMode}
-        onTogglePlaying={handleTogglePlaying}
         onShare={handleShare}
         onToggleTheme={handleToggleTheme}
       />
@@ -222,6 +220,8 @@ export default function App() {
             playing={state.playing}
             isDark={isDark}
             backhaul={backhaul}
+            onDisplay={handleDisplay}
+            onTogglePlaying={handleTogglePlaying}
             onMoveNode={handleMoveNode}
             onSwitchTo2D={() => setViewMode('2d')}
           />
@@ -241,6 +241,8 @@ export default function App() {
             hoverRay={hoverRay}
             canUndo={state.wallHistory.length > 0}
             canResetWalls={Object.keys(state.wallOverrides).length > 0 || state.customWalls.length > 0}
+            onDisplay={handleDisplay}
+            onTogglePlaying={handleTogglePlaying}
             onMoveNode={handleMoveNode}
             onPaintWall={handlePaintWall}
             onAddWall={handleAddWall}

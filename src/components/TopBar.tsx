@@ -1,10 +1,10 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { Box, Check, Moon, Pause, Play, RotateCw, Share2, Sun, X } from 'lucide-react';
+import { Box, Check, Moon, RotateCw, Share2, Sun, X } from 'lucide-react';
 import type { PhysicsSelfTestResult } from '../core/optimizer';
 import type { FreqBandGhz } from '../core/types';
 import {
-  BAND_OPTIONS, DISPLAY_OPTIONS, PRESET_OPTIONS,
-  type DisplayMode, type StudioState,
+  BAND_OPTIONS, PRESET_OPTIONS,
+  type StudioState,
 } from '../state/studioState';
 import type { ViewMode } from '../state/urlState';
 
@@ -43,21 +43,19 @@ export interface TopBarProps {
   shareStatus: 'idle' | 'copied' | 'url-only';
   onPreset: (presetId: string) => void;
   onBand: (band: FreqBandGhz) => void;
-  onDisplay: (mode: DisplayMode) => void;
   onViewMode: (mode: ViewMode) => void;
-  onTogglePlaying: () => void;
   onShare: () => void;
   onToggleTheme: () => void;
 }
 
 export function TopBar({
   state, isDark, viewMode, shareStatus,
-  onPreset, onBand, onDisplay, onViewMode, onTogglePlaying, onShare, onToggleTheme,
+  onPreset, onBand, onViewMode, onShare, onToggleTheme,
 }: TopBarProps) {
   const rightButton = 'inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[5px] border border-hairline bg-panel px-2 text-[11px] font-medium text-ink transition-colors hover:bg-seg max-lg:h-[23px] max-lg:px-1.5 max-lg:text-[10px]';
   return (
-    <header className="no-scrollbar flex min-h-[50px] shrink-0 flex-wrap items-center gap-1 border-b border-hairline bg-panel px-2 py-1 xl:h-[50px] xl:flex-nowrap xl:overflow-x-auto xl:py-0">
-      <div className="flex shrink-0 items-baseline gap-0.5 pr-0.5">
+    <header className="no-scrollbar flex min-h-[50px] shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-panel px-3 py-1 lg:h-[50px] lg:flex-nowrap lg:py-0">
+      <div className="flex shrink-0 items-baseline gap-0.5 pr-1">
         <span className="text-[14px] font-semibold tracking-[-0.025em] text-ink">Wallfade</span>
         <span className="h-[5px] w-[5px] rounded-full bg-crest" aria-hidden="true" />
       </div>
@@ -70,7 +68,7 @@ export function TopBar({
         ))}
       </SegGroup>
 
-      <span className="hairline-divider hidden xl:inline-block" aria-hidden="true" />
+      <span className="hairline-divider hidden lg:inline-block" aria-hidden="true" />
 
       <SegGroup label="Frequency band">
         {BAND_OPTIONS.map((band) => (
@@ -80,29 +78,7 @@ export function TopBar({
         ))}
       </SegGroup>
 
-      <span className="hairline-divider hidden xl:inline-block" aria-hidden="true" />
-
-      <SegGroup label="Display mode">
-        {DISPLAY_OPTIONS.map((mode) => (
-          <SegmentButton key={mode.value} active={state.displayMode === mode.value} onClick={() => onDisplay(mode.value)}>
-            {mode.label}
-          </SegmentButton>
-        ))}
-      </SegGroup>
-
-      <button
-        type="button"
-        onClick={onTogglePlaying}
-        aria-pressed={state.playing}
-        aria-label={state.playing ? 'Pause wave animation' : 'Play wave animation'}
-        title={state.playing ? 'Pause FDTD wave stepping' : 'Play FDTD wave stepping'}
-        className={`${rightButton} h-[27px]`}
-      >
-        {state.playing ? <Pause size={11} strokeWidth={2.2} /> : <Play size={11} strokeWidth={2.2} />}
-        <span>{state.playing ? 'Pause' : 'Play'}</span>
-      </button>
-
-      <span className="hairline-divider hidden xl:inline-block" aria-hidden="true" />
+      <span className="hairline-divider hidden lg:inline-block" aria-hidden="true" />
 
       <SegGroup label="View">
         <SegmentButton active={viewMode === '2d'} onClick={() => onViewMode('2d')} title="Interactive 2D RF drafting studio">

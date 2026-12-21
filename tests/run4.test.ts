@@ -343,7 +343,7 @@ describe('RF color bands and bilinear gradeComposite', () => {
   });
 
   it('uses high-contrast dark-mode quality colors and separates amber-to-orange weak signals', () => {
-    expect(qualityColor(-55, true)).toBe('#6EE7B7');
+    expect(qualityColor(-55, true)).toBe('#86EFAC');
     expect(qualityColor(-85, true)).toBe('#F87171');
     const nearFair = heatColor(-71);
     const nearDead = heatColor(-79);

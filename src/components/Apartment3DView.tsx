@@ -908,6 +908,10 @@ export function Apartment3DView(props: Apartment3DViewProps) {
   }, [autoOrbit]);
 
   const metricById = new Map(roomMetrics.map((metric) => [metric.roomId, metric]));
+  const activeDock = props.isDark
+    ? 'bg-sky-500/20 text-sky-200 ring-1 ring-inset ring-sky-400/45'
+    : 'bg-slate-900/90 text-slate-50';
+  const idleDock = 'text-muted hover:bg-seg hover:text-ink';
   const dockButton = 'inline-flex h-[27px] shrink-0 items-center gap-1.5 rounded-[5px] px-2 text-[11px] font-medium whitespace-nowrap transition-colors';
   const cutawayLabel = `Cutaway (${WALL_HEIGHT_CUTAWAY.toFixed(2)}m)`;
   const fullLabel = `Full Walls (${WALL_HEIGHT_FULL.toFixed(1)}m)`;
@@ -1049,7 +1053,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
                 aria-pressed={cameraPreset === 'iso'}
                 onClick={() => { setAutoOrbit(false); setCameraPreset('iso'); apiRef.current.goToPreset('iso'); }}
                 title="Snap to isometric cutaway camera"
-                className={`${dockButton} ${cameraPreset === 'iso' ? 'bg-ink text-bench' : 'text-muted hover:bg-seg hover:text-ink'}`}
+                className={`${dockButton} ${cameraPreset === 'iso' ? activeDock : idleDock}`}
               >
                 <Compass size={12} strokeWidth={2.1} aria-hidden="true" />
                 Isometric
@@ -1059,7 +1063,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
                 aria-pressed={cameraPreset === 'top'}
                 onClick={() => { setAutoOrbit(false); setCameraPreset('top'); apiRef.current.goToPreset('top'); }}
                 title="Snap to top-down plan camera"
-                className={`${dockButton} ${cameraPreset === 'top' ? 'bg-ink text-bench' : 'text-muted hover:bg-seg hover:text-ink'}`}
+                className={`${dockButton} ${cameraPreset === 'top' ? activeDock : idleDock}`}
               >
                 <Layers size={12} strokeWidth={2.1} aria-hidden="true" />
                 Top
@@ -1069,7 +1073,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
                 aria-pressed={autoOrbit}
                 onClick={() => setAutoOrbit((enabled) => !enabled)}
                 title="Slowly orbit the camera around the apartment"
-                className={`${dockButton} ${autoOrbit ? 'bg-ink text-bench' : 'text-muted hover:bg-seg hover:text-ink'}`}
+                className={`${dockButton} ${autoOrbit ? activeDock : idleDock}`}
               >
                 <Orbit size={12} strokeWidth={2.1} aria-hidden="true" />
                 Auto-Orbit
@@ -1079,7 +1083,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
                 aria-pressed={showFurniture}
                 onClick={() => setShowFurniture((enabled) => !enabled)}
                 title="Toggle 3D interior furniture"
-                className={`${dockButton} ${showFurniture ? 'bg-ink text-bench' : 'text-muted hover:bg-seg hover:text-ink'}`}
+                className={`${dockButton} ${showFurniture ? activeDock : idleDock}`}
               >
                 <Armchair size={12} strokeWidth={2.1} aria-hidden="true" />
                 Furniture
@@ -1092,7 +1096,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
                 aria-pressed={wallMode === 'cutaway'}
                 onClick={() => setWallMode('cutaway')}
                 title="Extrude walls to architectural cutaway height"
-                className={`${dockButton} ${wallMode === 'cutaway' ? 'bg-ink text-bench' : 'text-muted hover:bg-seg hover:text-ink'}`}
+                className={`${dockButton} ${wallMode === 'cutaway' ? activeDock : idleDock}`}
               >
                 {cutawayLabel}
               </button>
@@ -1101,7 +1105,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
                 aria-pressed={wallMode === 'full'}
                 onClick={() => setWallMode('full')}
                 title="Extrude walls to full ceiling height"
-                className={`${dockButton} ${wallMode === 'full' ? 'bg-ink text-bench' : 'text-muted hover:bg-seg hover:text-ink'}`}
+                className={`${dockButton} ${wallMode === 'full' ? activeDock : idleDock}`}
               >
                 {fullLabel}
               </button>

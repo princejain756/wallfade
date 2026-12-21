@@ -47,7 +47,7 @@ export function heatColor(rssiDbm: number): Rgb {
 
 export function qualityColor(rssiDbm: number, isDark = false): string {
   if (isDark) {
-    if (rssiDbm >= -60) return '#6EE7B7';
+    if (rssiDbm >= -60) return '#86EFAC';
     if (rssiDbm >= -70) return '#FACC15';
     if (rssiDbm >= -80) return '#FB923C';
     return '#F87171';

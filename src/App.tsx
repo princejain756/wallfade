@@ -166,8 +166,6 @@ export default function App() {
         state={state}
         isDark={isDark}
         viewMode={viewMode}
-        selfTestPassed={selfTest.passedCount}
-        selfTestTotal={selfTest.totalCount}
         shareCopied={shareCopied}
         onPreset={handlePreset}
         onBand={handleBand}
@@ -175,7 +173,6 @@ export default function App() {
         onViewMode={handleViewMode}
         onTogglePlaying={handleTogglePlaying}
         onShare={handleShare}
-        onOpenSelfTest={handleOpenSelfTest}
         onToggleTheme={handleToggleTheme}
       />
 
@@ -241,6 +238,9 @@ export default function App() {
           onSelectRoom={handleSelectRoom}
           onCalibrationChange={handleCalibrationChange}
           onExportReport={handleExportReport}
+          selfTestPassed={selfTest.passedCount}
+          selfTestTotal={selfTest.totalCount}
+          onOpenSelfTest={handleOpenSelfTest}
         />
       </div>
 

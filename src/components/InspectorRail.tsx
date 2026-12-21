@@ -1,4 +1,4 @@
-import { Cable, Crosshair, Download, RotateCcw, Wifi } from 'lucide-react';
+import { Activity, Cable, Crosshair, Download, RotateCcw, Wifi } from 'lucide-react';
 import type { CoverageMetrics } from '../core/optimizer';
 import { rssiToQuality } from '../core/rfEngine';
 import type { Floorplan } from '../core/types';
@@ -28,6 +28,9 @@ export interface InspectorRailProps {
   onSelectRoom: (roomId: string) => void;
   onCalibrationChange: (roomId: string, raw: string) => void;
   onExportReport: () => void;
+  selfTestPassed: number;
+  selfTestTotal: number;
+  onOpenSelfTest: () => void;
 }
 
 function backhaulStatusMeta(status: 'healthy' | 'degraded' | 'choked', isDark: boolean): { label: string; color: string } {
@@ -39,7 +42,7 @@ function backhaulStatusMeta(status: 'healthy' | 'degraded' | 'choked', isDark: b
 export function InspectorRail({
   state, floorplan, metrics, backhaul, isDark, consoleRay, consoleSource, consoleRoomName, activeRoomId,
   consoleOpen, onToggleConsole, onOptimizerMode, onBackhaulMode, onOptimize, onToggleCompare,
-  onSelectRoom, onCalibrationChange, onExportReport,
+  onSelectRoom, onCalibrationChange, onExportReport, selfTestPassed, selfTestTotal, onOpenSelfTest,
 }: InspectorRailProps) {
   const optimizer = state.optimizer;
   const beforeWorst = optimizer?.before.rooms.find((room) => room.roomId === optimizer.beforeWorstRoomId) ?? null;
@@ -55,7 +58,8 @@ export function InspectorRail({
 
   return (
     <aside className="flex w-[360px] min-h-0 shrink-0 flex-col border-l border-hairline bg-panel max-lg:w-full max-lg:border-l-0 max-lg:border-t">
-      <div className="rail-scroll min-h-0 flex-1 overflow-y-auto max-lg:overflow-visible">
+      <div className="relative min-h-0 flex-1">
+        <div className="rail-scroll h-full overflow-y-auto pb-4 max-lg:overflow-visible">
         {/* Placement optimizer */}
         <section aria-labelledby="optimizer-title" className="px-4 pt-3.5 pb-4">
           <div className="mb-2.5 flex items-center justify-between gap-2">
@@ -294,6 +298,24 @@ export function InspectorRail({
           onSelectRoom={onSelectRoom}
           onCalibrationChange={onCalibrationChange}
         />
+        </div>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-gradient-to-t from-panel to-transparent max-lg:hidden"
+        />
+      </div>
+      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-hairline bg-panel px-4 py-2 text-[10.5px] text-muted">
+        <span className="truncate">Local ITU-R P.2040-3 · 0 external calls</span>
+        <button
+          type="button"
+          onClick={onOpenSelfTest}
+          title="Open local engine self-test"
+          className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-hairline bg-seg px-2 py-0.5 font-mono text-[10px] font-medium text-ink transition-colors hover:bg-panel"
+        >
+          <Activity size={11} strokeWidth={2} aria-hidden="true" />
+          <span className="h-[5px] w-[5px] rounded-full bg-strong" aria-hidden="true" />
+          {selfTestPassed}/{selfTestTotal} checks
+        </button>
       </div>
     </aside>
   );

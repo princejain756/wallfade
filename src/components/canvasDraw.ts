@@ -58,26 +58,37 @@ export function qualityColor(rssiDbm: number, isDark = false): string {
   return '#DC2626';
 }
 
-/** Smooth bilinear lookup over grid-cell centres so diagonal heat bands never staircase. */
+/** Smooth bilinear + gentle 3x3 tent lookup over grid-cell centres (display-only) so diagonal doorway bands never stripe. */
 function sampleRssiBilinear(grid: CoverageGrid, px: number, py: number): number {
   const cols = grid.cols;
   const rows = grid.rows;
-  const cx = Math.max(0, Math.min(cols - 1, px));
-  const cy = Math.max(0, Math.min(rows - 1, py));
-  const x0 = Math.floor(cx);
-  const y0 = Math.floor(cy);
-  const x1 = Math.min(cols - 1, x0 + 1);
-  const y1 = Math.min(rows - 1, y0 + 1);
-  const tx = cx - x0;
-  const ty = cy - y0;
-  const topLeft = grid.rssiDbm[y0 * cols + x0];
-  const topRight = grid.rssiDbm[y0 * cols + x1];
-  const bottomLeft = grid.rssiDbm[y1 * cols + x0];
-  const bottomRight = grid.rssiDbm[y1 * cols + x1];
-  const top = topLeft + (topRight - topLeft) * tx;
-  const bottom = bottomLeft + (bottomRight - bottomLeft) * tx;
-  const value = top + (bottom - top) * ty;
-  return Number.isFinite(value) ? value : -100;
+  const sampleAt = (qx: number, qy: number): number => {
+    const cx = Math.max(0, Math.min(cols - 1, qx));
+    const cy = Math.max(0, Math.min(rows - 1, qy));
+    const x0 = Math.floor(cx);
+    const y0 = Math.floor(cy);
+    const x1 = Math.min(cols - 1, x0 + 1);
+    const y1 = Math.min(rows - 1, y0 + 1);
+    const tx = cx - x0;
+    const ty = cy - y0;
+    const topLeft = grid.rssiDbm[y0 * cols + x0];
+    const topRight = grid.rssiDbm[y0 * cols + x1];
+    const bottomLeft = grid.rssiDbm[y1 * cols + x0];
+    const bottomRight = grid.rssiDbm[y1 * cols + x1];
+    const top = topLeft + (topRight - topLeft) * tx;
+    const bottom = bottomLeft + (bottomRight - bottomLeft) * tx;
+    const v = top + (bottom - top) * ty;
+    return Number.isFinite(v) ? v : -100;
+  };
+  const center = sampleAt(px, py) * 4;
+  const cardinals =
+    (sampleAt(px - 0.85, py) + sampleAt(px + 0.85, py) + sampleAt(px, py - 0.85) + sampleAt(px, py + 0.85)) * 2;
+  const diags =
+    sampleAt(px - 0.85, py - 0.85) +
+    sampleAt(px + 0.85, py - 0.85) +
+    sampleAt(px - 0.85, py + 0.85) +
+    sampleAt(px + 0.85, py + 0.85);
+  return (center + cardinals + diags) / 16;
 }
 
 /**

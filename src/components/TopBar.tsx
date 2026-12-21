@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode } from 'react';
-import { Activity, Box, Check, Moon, Pause, Play, RotateCw, Share2, Sun, X } from 'lucide-react';
+import { Box, Check, Moon, Pause, Play, RotateCw, Share2, Sun, X } from 'lucide-react';
 import type { PhysicsSelfTestResult } from '../core/optimizer';
 import type { FreqBandGhz } from '../core/types';
 import {
@@ -40,8 +40,6 @@ export interface TopBarProps {
   state: StudioState;
   isDark: boolean;
   viewMode: ViewMode;
-  selfTestPassed: number;
-  selfTestTotal: number;
   shareCopied: boolean;
   onPreset: (presetId: string) => void;
   onBand: (band: FreqBandGhz) => void;
@@ -49,13 +47,12 @@ export interface TopBarProps {
   onViewMode: (mode: ViewMode) => void;
   onTogglePlaying: () => void;
   onShare: () => void;
-  onOpenSelfTest: () => void;
   onToggleTheme: () => void;
 }
 
 export function TopBar({
-  state, isDark, viewMode, selfTestPassed, selfTestTotal, shareCopied,
-  onPreset, onBand, onDisplay, onViewMode, onTogglePlaying, onShare, onOpenSelfTest, onToggleTheme,
+  state, isDark, viewMode, shareCopied,
+  onPreset, onBand, onDisplay, onViewMode, onTogglePlaying, onShare, onToggleTheme,
 }: TopBarProps) {
   const rightButton = 'inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[5px] border border-hairline bg-panel px-2 text-[11px] font-medium text-ink transition-colors hover:bg-seg max-lg:h-[23px] max-lg:px-1.5 max-lg:text-[10px]';
   return (
@@ -130,19 +127,6 @@ export function TopBar({
             <Share2 size={12} strokeWidth={2} aria-hidden="true" />
           )}
           <span aria-live="polite">{shareCopied ? 'Copied' : 'Share'}</span>
-        </button>
-        <button
-          type="button"
-          onClick={onOpenSelfTest}
-          title="Open engine self-test"
-          className={rightButton}
-        >
-          <Activity size={12} strokeWidth={2} aria-hidden="true" />
-          Self-Test
-          <span className="numeral inline-flex items-center gap-1 font-mono text-[10px] text-muted">
-            <span className="h-[5px] w-[5px] rounded-full bg-strong" aria-hidden="true" />
-            {selfTestPassed}/{selfTestTotal}
-          </span>
         </button>
         <button
           type="button"

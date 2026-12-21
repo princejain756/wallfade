@@ -744,7 +744,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       for (const room of rooms) {
         const el = badgeEls.current.get(room.id);
         if (!el) continue;
-        projected.set(room.samplePoint.x, 0.92, room.samplePoint.y).project(camera);
+        projected.set(room.samplePoint.x, 1.18, room.samplePoint.y).project(camera);
         const onScreen = projected.z < 1 && projected.x > -1.2 && projected.x < 1.2 && projected.y > -1.2 && projected.y < 1.2;
         if (!onScreen) {
           el.style.opacity = '0';
@@ -914,7 +914,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
                       {formatDbm(metric.rssiDbm)}
                       <span className="max-sm:hidden"> dBm</span>
                     </span>
-                    <span className={`numeral max-sm:hidden font-mono text-[9.5px] ${props.isDark ? 'text-slate-200' : 'text-muted'}`}>{Math.round(metric.mbps)} Mbps</span>
+                    <span className={`numeral max-sm:hidden font-mono text-[9.5px] font-medium ${props.isDark ? 'text-slate-200' : 'text-slate-700'}`}>{Math.round(metric.mbps)} Mbps</span>
                   </div>
                 </div>
               );

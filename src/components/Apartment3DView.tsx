@@ -60,7 +60,7 @@ let sharedGltfLoader: GLTFLoader | null = null;
 function getGltfLoader(): GLTFLoader {
   if (!sharedGltfLoader) {
     const draco = new DRACOLoader();
-    draco.setDecoderPath('/draco/');
+    draco.setDecoderPath(`${import.meta.env.BASE_URL}draco/`);
     const loader = new GLTFLoader();
     loader.setDRACOLoader(draco);
     sharedGltfLoader = loader;
@@ -74,7 +74,7 @@ function loadModelTemplate(asset: FurnitureAssetKey): Promise<THREE.Group | null
   const promise = new Promise<THREE.Group | null>((resolve) => {
     try {
       getGltfLoader().load(
-        `/models/${asset}.glb`,
+        `${import.meta.env.BASE_URL}models/${asset}.glb`,
         (gltf) => {
           const root = gltf.scene;
           root.traverse((child) => {
@@ -286,7 +286,9 @@ export function Apartment3DView(props: Apartment3DViewProps) {
   });
 
   useEffect(() => {
-    engineRef.current = new FdtdWaveEngine(props.floorplan, props.nodes, props.band);
+    const nextEngine = new FdtdWaveEngine(props.floorplan, props.nodes, props.band);
+    if (!latestRef.current.playing) nextEngine.step(45);
+    engineRef.current = nextEngine;
     rebuildRef.current = true;
     return () => { engineRef.current = null; };
   }, [props.floorplan, props.nodes, props.band]);
@@ -329,7 +331,9 @@ export function Apartment3DView(props: Apartment3DViewProps) {
 
     const scene = new THREE.Scene();
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    const roomEnv = new RoomEnvironment();
+    const envTarget = pmrem.fromScene(roomEnv, 0.04);
+    roomEnv.dispose();
     scene.environment = envTarget.texture;
     const benchColor = props.isDark ? 0x0d121a : 0xe9edf2;
     scene.background = new THREE.Color(benchColor);
@@ -533,8 +537,8 @@ export function Apartment3DView(props: Apartment3DViewProps) {
               new THREE.SphereGeometry(0.028, 10, 8),
               new THREE.MeshStandardMaterial({ color: 0xcab07a, roughness: 0.28, metalness: 0.8 }),
             );
-            handle.position.set(wall.centerX + wall.lengthM * 0.25, Math.min(0.95, height * 0.65), wall.centerZ + wall.thicknessM * 0.55);
-            world.add(handle);
+            handle.position.set(wall.lengthM * 0.25, Math.min(0.95, height * 0.65) - height / 2, wall.thicknessM * 0.55);
+            body.add(handle);
           }
         }
       }
@@ -603,6 +607,8 @@ export function Apartment3DView(props: Apartment3DViewProps) {
         void loadModelTemplate('router_wifi6e').then((template) => {
           if (!template || disposed || thisToken !== buildToken) return;
           nodeHolder.remove(fallback);
+          fallback.geometry.dispose();
+          (fallback.material as THREE.Material).dispose();
           const clone = template.clone(true);
           markSharedAsset(clone);
           nodeHolder.add(clone);
@@ -667,26 +673,36 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       paintHeatTexture();
     };
 
-    // Clickable 3D socket raycasting (ignores drags/orbits > 5px).
+    // Clickable 3D socket raycasting (left-click only, ignores drags/orbits > 5px).
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2();
     let downX = 0;
     let downY = 0;
+    let downPointerId: number | null = null;
     const onPointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) { downPointerId = null; return; }
+      downPointerId = event.pointerId;
       downX = event.clientX;
       downY = event.clientY;
     };
     const onPointerUp = (event: PointerEvent) => {
-      if (!latestRef.current.onMoveNode) return;
+      if (event.button !== 0 || downPointerId !== event.pointerId) return;
+      downPointerId = null;
+      const current = latestRef.current;
+      if (!current.onMoveNode) return;
       if (Math.hypot(event.clientX - downX, event.clientY - downY) > 5) return;
       const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
       pointerNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
       pointerNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointerNdc, camera);
       const hits = raycaster.intersectObjects(socketMeshes, false);
       if (hits.length > 0) {
         const pos = hits[0].object.userData.socketPos as Point2D | undefined;
-        if (pos) latestRef.current.onMoveNode('primary', pos);
+        if (!pos) return;
+        const sat = current.nodes.find((n) => n.id === 'satellite');
+        if (sat && Math.hypot(pos.x - sat.position.x, pos.y - sat.position.y) < 0.15) return;
+        current.onMoveNode('primary', pos);
       }
     };
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
@@ -735,27 +751,27 @@ export function Apartment3DView(props: Apartment3DViewProps) {
 
     const ROOM_BADGE_ANCHORS: Readonly<Record<string, Readonly<Record<string, [number, number]>>>> = {
       'mivan-2bhk': {
-        foyer: [1.2, 1.85],
-        living: [6.4, 1.15],
-        kitchen: [1.55, 6.6],
-        hallway: [4.3, 4.4],
-        master: [3.9, 5.95],
-        study: [8.25, 6.0],
+        foyer: [1.2, 2.25],
+        living: [8.45, 2.1],
+        kitchen: [1.55, 7.65],
+        hallway: [4.55, 4.4],
+        master: [4.25, 6.15],
+        study: [8.3, 6.1],
       },
       'concrete-3bhk': {
-        living: [2.2, 1.35],
-        kitchen: [6.8, 2.35],
-        utility: [11.0, 1.75],
-        hallway: [5.4, 4.35],
-        'bedroom-1': [2.25, 6.6],
-        'bedroom-2': [6.75, 6.6],
-        'bedroom-3': [11.25, 6.6],
+        living: [2.5, 1.65],
+        kitchen: [6.8, 2.55],
+        utility: [11.0, 2.0],
+        hallway: [5.4, 4.4],
+        'bedroom-1': [2.25, 6.65],
+        'bedroom-2': [6.75, 6.65],
+        'bedroom-3': [11.25, 6.65],
       },
       'open-loft': {
-        living: [3.0, 1.35],
-        study: [7.75, 1.15],
-        sleep: [2.25, 5.25],
-        kitchen: [7.0, 5.55],
+        living: [3.2, 1.55],
+        study: [7.6, 1.15],
+        sleep: [2.3, 5.45],
+        kitchen: [6.55, 5.6],
       },
     };
 
@@ -767,15 +783,15 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       const visible: Array<{ el: HTMLDivElement; sx: number; sy: number }> = [];
       const minX = size.w < 540 ? 64 : 52;
       const maxX = Math.max(minX, size.w - minX);
-      const minY = 58;
-      const maxY = Math.max(minY, size.h - 76);
+      const minY = size.w < 640 ? 74 : 58;
+      const maxY = Math.max(minY, size.w < 640 ? size.h - 102 : size.h - 76);
       for (const room of rooms) {
         const el = badgeEls.current.get(room.id);
         if (!el) continue;
         const anchor = anchorOverrides?.[room.id];
         const ax = anchor ? anchor[0] : room.samplePoint.x;
         const az = anchor ? anchor[1] : room.samplePoint.y;
-        projected.set(ax, 1.38, az).project(camera);
+        projected.set(ax, 0.48, az).project(camera);
         const onScreen = projected.z < 1 && projected.x > -1.2 && projected.x < 1.2 && projected.y > -1.2 && projected.y < 1.2;
         if (!onScreen) {
           el.style.opacity = '0';
@@ -790,7 +806,13 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       for (let i = 0; i < visible.length; i += 1) {
         for (let j = i + 1; j < visible.length; j += 1) {
           if (Math.abs(visible[i].sx - visible[j].sx) < xThresh && visible[j].sy - visible[i].sy < 24) {
-            visible[j].sy = Math.min(maxY, visible[i].sy + 24);
+            const pushed = visible[i].sy + 24;
+            if (pushed <= maxY) {
+              visible[j].sy = pushed;
+            } else {
+              visible[j].sy = maxY;
+              visible[i].sy = Math.max(minY, visible[j].sy - 24);
+            }
           }
         }
       }
@@ -825,7 +847,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
         bead.curve.getPoint(t, bead.mesh.position);
       });
       if (camTween) {
-        const t = Math.min(1, (now - camTween.start) / camTween.duration);
+        const t = Math.max(0, Math.min(1, (now - camTween.start) / camTween.duration));
         const eased = t < 0.5 ? 2 * t * t : 1 - ((-2 * t + 2) ** 2) / 2;
         camera.position.lerpVectors(camTween.fromPos, camTween.toPos, eased);
         controls.target.lerpVectors(camTween.fromTarget, camTween.toTarget, eased);
@@ -850,6 +872,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       if (world.parent) scene.remove(world);
       disposeObject(world);
       heatTexture.dispose();
+      sun.dispose();
       envTarget.dispose();
       pmrem.dispose();
       if (renderer.domElement.parentElement === container) container.removeChild(renderer.domElement);
@@ -862,9 +885,6 @@ export function Apartment3DView(props: Apartment3DViewProps) {
     setCameraPreset('iso');
   }, [props.floorplan.id]);
 
-  useEffect(() => {
-    apiRef.current.goToPreset(cameraPreset);
-  }, [cameraPreset]);
   useEffect(() => {
     apiRef.current.setAutoOrbit(autoOrbit);
   }, [autoOrbit]);
@@ -957,7 +977,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
               <button
                 type="button"
                 aria-pressed={cameraPreset === 'iso'}
-                onClick={() => { setAutoOrbit(false); setCameraPreset('iso'); }}
+                onClick={() => { setAutoOrbit(false); setCameraPreset('iso'); apiRef.current.goToPreset('iso'); }}
                 title="Snap to isometric cutaway camera"
                 className={`${dockButton} ${cameraPreset === 'iso' ? 'bg-ink text-bench' : 'text-muted hover:bg-seg hover:text-ink'}`}
               >
@@ -967,7 +987,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
               <button
                 type="button"
                 aria-pressed={cameraPreset === 'top'}
-                onClick={() => { setAutoOrbit(false); setCameraPreset('top'); }}
+                onClick={() => { setAutoOrbit(false); setCameraPreset('top'); apiRef.current.goToPreset('top'); }}
                 title="Snap to top-down plan camera"
                 className={`${dockButton} ${cameraPreset === 'top' ? 'bg-ink text-bench' : 'text-muted hover:bg-seg hover:text-ink'}`}
               >

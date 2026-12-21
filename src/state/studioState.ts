@@ -314,6 +314,10 @@ export function moveNode(state: StudioState, nodeId: 'primary' | 'satellite', po
   const next = clampToPlan(position, floorplan);
   const current = nodeId === 'primary' ? state.primary : state.satellite!;
   if (Math.abs(next.x - current.x) < 1e-6 && Math.abs(next.y - current.y) < 1e-6) return state;
+  if (state.meshEnabled && state.satellite) {
+    const other = nodeId === 'primary' ? state.satellite : state.primary;
+    if (Math.hypot(next.x - other.x, next.y - other.y) < 0.15) return state;
+  }
   return {
     ...state,
     primary: nodeId === 'primary' ? next : state.primary,
@@ -353,13 +357,16 @@ export function applyOptimizer(state: StudioState): StudioState {
   const floorplan = buildFloorplan(state);
   const nodes = buildNodes(state);
   if (state.meshEnabled && floorplan.sockets.length < 2) return state;
-  const before = measureStudio(floorplan, nodes, state.band).metrics;
-  const beforePlacement: PlacementSnapshot = {
+  const currentBefore = measureStudio(floorplan, nodes, state.band).metrics;
+  const currentPlacement: PlacementSnapshot = {
     primary: { ...state.primary },
     satellite: state.satellite ? { ...state.satellite } : null,
     meshEnabled: state.meshEnabled,
   };
-  const beforeWorst = getWorstRoom(before);
+  const samePos = (a: Point2D | null, b: Point2D | null) => {
+    if (!a || !b) return a === b;
+    return Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.y - b.y) < 1e-6;
+  };
   try {
     if (state.meshEnabled) {
       const single = optimizeSingleRouter(floorplan, state.band);
@@ -369,8 +376,21 @@ export function applyOptimizer(state: StudioState): StudioState {
         satellite: { ...dual.satelliteNode.position },
         meshEnabled: true,
       };
+      const alreadyAtOpt = state.optimizer !== null
+        && state.optimizer.mode === 'mesh'
+        && state.optimizer.band === state.band
+        && state.optimizer.backhaulMode === state.backhaulMode
+        && samePos(currentPlacement.primary, afterPlacement.primary)
+        && samePos(currentPlacement.satellite, afterPlacement.satellite);
+      const beforePlacement = alreadyAtOpt ? state.optimizer!.beforePlacement : currentPlacement;
+      const before = alreadyAtOpt ? state.optimizer!.before : currentBefore;
+      const beforeWorst = getWorstRoom(before);
       const after = measureStudio(floorplan, buildNodes({ ...state, ...afterPlacement }), state.band).metrics;
       const afterWorst = getWorstRoom(after);
+      const primaryMoved = !samePos(beforePlacement.primary, afterPlacement.primary);
+      const recommendation = primaryMoved
+        ? dual.recommendation.replace(/^Keep the primary at\b/, 'Place primary at')
+        : dual.recommendation;
       return {
         ...state, ...afterPlacement, comparingBefore: false,
         optimizer: {
@@ -378,7 +398,7 @@ export function applyOptimizer(state: StudioState): StudioState {
           beforeWorstRoomId: beforeWorst.roomId, afterWorstRoomId: afterWorst.roomId,
           bestSocketId: single.bestSocket.id, satelliteSocketId: dual.satelliteSocket.id,
           bestSocketLabel: single.bestSocket.label, satelliteSocketLabel: dual.satelliteSocket.label,
-          recommendation: dual.recommendation, backhaulMode: state.backhaulMode,
+          recommendation, backhaulMode: state.backhaulMode,
         },
       };
     }
@@ -388,15 +408,24 @@ export function applyOptimizer(state: StudioState): StudioState {
       satellite: null,
       meshEnabled: false,
     };
+    const alreadyAtOpt = state.optimizer !== null
+      && state.optimizer.mode === 'single'
+      && state.optimizer.band === state.band
+      && samePos(currentPlacement.primary, afterPlacement.primary);
+    const beforePlacement = alreadyAtOpt ? state.optimizer!.beforePlacement : currentPlacement;
+    const before = alreadyAtOpt ? state.optimizer!.before : currentBefore;
+    const beforeWorst = getWorstRoom(before);
     const after = single.after;
     const afterWorst = getWorstRoom(after);
+    const gainDb = after.minRoomRssiDbm - before.minRoomRssiDbm;
+    const recommendation = `Place the router at ${single.bestSocket.label}. Worst-room signal changes from ${formatDbm(before.minRoomRssiDbm)} to ${formatDbm(after.minRoomRssiDbm)} dBm (${formatSigned(gainDb)} dB). Route the ONT Ethernet cable to this powered socket; confirm with an on-site survey.`;
     return {
       ...state, ...afterPlacement, comparingBefore: false,
       optimizer: {
         mode: 'single', band: state.band, beforePlacement, afterPlacement, before, after,
         beforeWorstRoomId: beforeWorst.roomId, afterWorstRoomId: afterWorst.roomId,
         bestSocketId: single.bestSocket.id, bestSocketLabel: single.bestSocket.label,
-        recommendation: single.recommendation,
+        recommendation,
       },
     };
   } catch {

@@ -175,6 +175,137 @@ export function traceRayBudget(tx: RouterNode, rx: Point2D, walls: WallSegment[]
   return traceValidated(tx, rx, walls, freqGhz);
 }
 
+interface PrecomputedWall {
+  wall: WallSegment;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  wx: number;
+  wy: number;
+  wLen: number;
+  lossDb: number;
+}
+
+interface ValidBend {
+  dx: number;
+  dy: number;
+  doorX: number;
+  doorY: number;
+  px: number;
+  py: number;
+}
+
+interface NodeBendCache {
+  bend: ValidBend;
+  sideTx: number;
+  firstLength: number;
+  firstLossDb: number;
+}
+
+function fastWallLoss(
+  ax: number, ay: number, bx: number, by: number, solidWalls: PrecomputedWall[],
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const length = Math.hypot(dx, dy);
+  if (length <= EPS) return 0;
+  const length2 = dx * dx + dy * dy;
+  let total = 0;
+  let sharedCount = 0;
+  const hitT: number[] = [];
+  const hitX: number[] = [];
+  const hitY: number[] = [];
+  const hitW: PrecomputedWall[] = [];
+  const hitLoss: number[] = [];
+  for (let i = 0; i < solidWalls.length; i += 1) {
+    const sw = solidWalls[i];
+    const qx = sw.x1 - ax;
+    const qy = sw.y1 - ay;
+    const det = dx * sw.wy - dy * sw.wx;
+    let t: number;
+    if (Math.abs(det) <= EPS * length * sw.wLen) {
+      if (Math.abs(qx * dy - qy * dx) > EPS * length) continue;
+      const u = (qx * dx + qy * dy) / length2;
+      const v = u + (sw.wx * dx + sw.wy * dy) / length2;
+      const lo = Math.max(0, Math.min(u, v));
+      const hi = Math.min(1, Math.max(u, v));
+      if ((hi - lo) * length <= EPS) continue;
+      t = (lo + hi) / 2;
+    } else {
+      t = (qx * sw.wy - qy * sw.wx) / det;
+      const u = (qx * dy - qy * dx) / det;
+      if (t * length <= EPS || (1 - t) * length <= EPS || u < -EPS || u > 1 + EPS) continue;
+    }
+    const hx = ax + t * dx;
+    const hy = ay + t * dy;
+    const atEnd = Math.hypot(hx - sw.x1, hy - sw.y1) <= EPS || Math.hypot(hx - sw.x2, hy - sw.y2) <= EPS;
+    let merged = false;
+    if (atEnd) {
+      for (let j = 0; j < sharedCount; j += 1) {
+        const pw = hitW[j];
+        if (Math.hypot(hitX[j] - hx, hitY[j] - hy) <= EPS
+          && Math.abs(sw.wx * pw.wy - sw.wy * pw.wx) <= EPS * sw.wLen * pw.wLen) {
+          if (sw.lossDb > hitLoss[j]) {
+            total += sw.lossDb - hitLoss[j];
+            hitLoss[j] = sw.lossDb;
+            hitW[j] = sw;
+          }
+          merged = true;
+          break;
+        }
+      }
+    }
+    if (!merged) {
+      total += sw.lossDb;
+      if (atEnd) {
+        hitT[sharedCount] = t;
+        hitX[sharedCount] = hx;
+        hitY[sharedCount] = hy;
+        hitW[sharedCount] = sw;
+        hitLoss[sharedCount] = sw.lossDb;
+        sharedCount += 1;
+      }
+    }
+  }
+  void hitT;
+  return total;
+}
+
+function fastRssiAt(
+  tx: RouterNode,
+  txPowerDbm: number,
+  rxX: number,
+  rxY: number,
+  solidWalls: PrecomputedWall[],
+  nodeBends: NodeBendCache[],
+  freqGhz: FreqBandGhz,
+): number {
+  const directDist = Math.hypot(rxX - tx.position.x, rxY - tx.position.y);
+  const directLoss = fastWallLoss(tx.position.x, tx.position.y, rxX, rxY, solidWalls);
+  let bestRssi = txPowerDbm - fsplDb(directDist, freqGhz) - directLoss;
+  // Clear line-of-sight can never be beaten by a longer bent route with >= 6 dB bend loss.
+  if (directLoss === 0 || nodeBends.length === 0) return bestRssi;
+  for (let i = 0; i < nodeBends.length; i += 1) {
+    const nb = nodeBends[i];
+    const b = nb.bend;
+    const sideRx = b.dx * (rxY - b.doorY) - b.dy * (rxX - b.doorX);
+    if (nb.sideTx * sideRx >= 0) continue;
+    const secondDist = Math.hypot(rxX - b.px, rxY - b.py);
+    if (secondDist <= EPS) continue;
+    const cosine = ((b.px - tx.position.x) * (rxX - b.px) + (b.py - tx.position.y) * (rxY - b.py)) / (nb.firstLength * secondDist);
+    const bendAngle = Math.acos(Math.max(-1, Math.min(1, cosine)));
+    const bendLoss = 6 + (5 * bendAngle) / Math.PI;
+    // Lower-bound optimistic check before running the second ray-wall sweep.
+    const optimistic = txPowerDbm - fsplDb(nb.firstLength + secondDist, freqGhz) - nb.firstLossDb - bendLoss;
+    if (optimistic <= bestRssi) continue;
+    const secondLoss = fastWallLoss(b.px, b.py, rxX, rxY, solidWalls);
+    const candidate = optimistic - secondLoss;
+    if (candidate > bestRssi) bestRssi = candidate;
+  }
+  return bestRssi;
+}
+
 export function evaluateCoverageGrid(floorplan: Floorplan, nodes: RouterNode[], freqGhz: FreqBandGhz, cols: number, rows: number): CoverageGrid {
   validateBand(freqGhz);
   if (!Number.isSafeInteger(cols) || !Number.isSafeInteger(rows) || cols <= 0 || rows <= 0
@@ -204,8 +335,6 @@ export function evaluateCoverageGrid(floorplan: Floorplan, nodes: RouterNode[], 
       if (!parent) throw new RangeError(`Missing mesh parent: ${node.parentId}`);
       const parentCapacity = capacity(parent);
       const mode = node.backhaulMode ?? 'wireless';
-      // Bidirectional link capacity is bounded by the weaker direction when
-      // parent and child EIRP differ. A wired hop assumes a 1 Gbps Cat6 link.
       const forward = traceValidated(parent, node.position, floorplan.walls, freqGhz);
       const reverse = traceValidated(node, parent.position, floorplan.walls, freqGhz);
       const rssiDbm = Math.min(forward.finalRssiDbm, reverse.finalRssiDbm);
@@ -219,25 +348,87 @@ export function evaluateCoverageGrid(floorplan: Floorplan, nodes: RouterNode[], 
     return delivered;
   };
   nodes.forEach(capacity);
+
+  // Precompute solid walls with attenuation and valid doorway bend points once per grid call.
+  const solidWalls: PrecomputedWall[] = [];
+  for (const wall of floorplan.walls) {
+    if (wall.material === 'open_doorway') continue;
+    const wx = wall.end.x - wall.start.x;
+    const wy = wall.end.y - wall.start.y;
+    solidWalls.push({
+      wall,
+      x1: wall.start.x,
+      y1: wall.start.y,
+      x2: wall.end.x,
+      y2: wall.end.y,
+      wx,
+      wy,
+      wLen: Math.hypot(wx, wy),
+      lossDb: getWallLossDb(wall.material, freqGhz, wall.thicknessCm),
+    });
+  }
+  const validBends: ValidBend[] = [];
+  for (const door of floorplan.walls) {
+    if (door.material !== 'open_doorway') continue;
+    const dx = door.end.x - door.start.x;
+    const dy = door.end.y - door.start.y;
+    const dLen = Math.hypot(dx, dy);
+    const candidates: Point2D[] = [
+      door.start,
+      { x: (door.start.x + door.end.x) / 2, y: (door.start.y + door.end.y) / 2 },
+      door.end,
+    ];
+    for (const pt of candidates) {
+      let blocked = false;
+      for (const sw of solidWalls) {
+        if (pointInsideWall(pt, sw.wall)
+          || (isEndpoint(pt, sw.wall) && Math.abs(cross(dx, dy, sw.wx, sw.wy)) > EPS * dLen * sw.wLen)) {
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) validBends.push({ dx, dy, doorX: door.start.x, doorY: door.start.y, px: pt.x, py: pt.y });
+    }
+  }
+  const preparedNodes = nodes.map((node) => {
+    const txPowerDbm = node.txPowerDbm ?? EIRP[freqGhz];
+    const cap = capacities.get(node.id)!;
+    const bends: NodeBendCache[] = [];
+    for (const b of validBends) {
+      const sideTx = b.dx * (node.position.y - b.doorY) - b.dy * (node.position.x - b.doorX);
+      if (sideTx === 0) continue;
+      const firstLength = Math.hypot(b.px - node.position.x, b.py - node.position.y);
+      if (firstLength <= EPS) continue;
+      const firstLossDb = fastWallLoss(node.position.x, node.position.y, b.px, b.py, solidWalls);
+      bends.push({ bend: b, sideTx, firstLength, firstLossDb });
+    }
+    return { node, txPowerDbm, cap, bends };
+  });
+
   const count = cols * rows;
   const rssiDbm = new Float32Array(count).fill(-120);
   const mbps = new Float32Array(count);
   const bestNodeIds = new Array<string>(count).fill('');
+  const cellW = floorplan.widthM / cols;
+  const cellH = floorplan.heightM / rows;
   for (let row = 0; row < rows; row++) {
+    const py = (row + 0.5) * cellH;
+    const rowOff = row * cols;
     for (let col = 0; col < cols; col++) {
-      const point = { x: (col + 0.5) * floorplan.widthM / cols, y: (row + 0.5) * floorplan.heightM / rows };
-      const index = row * cols + col;
+      const px = (col + 0.5) * cellW;
+      const index = rowOff + col;
       let bestMbps = -1, bestRssi = -Infinity;
-      for (const node of nodes) {
-        const budget = traceValidated(node, point, floorplan.walls, freqGhz);
-        const delivered = Math.min(budget.estimatedMbps, capacities.get(node.id)!);
-        // Deterministic tie: stronger access signal, then input node order.
-        if (delivered > bestMbps || (delivered === bestMbps && budget.finalRssiDbm > bestRssi)) {
+      for (let ni = 0; ni < preparedNodes.length; ni += 1) {
+        const pn = preparedNodes[ni];
+        const finalRssi = fastRssiAt(pn.node, pn.txPowerDbm, px, py, solidWalls, pn.bends, freqGhz);
+        const estMbps = rssiToMbps(finalRssi, freqGhz);
+        const delivered = estMbps < pn.cap ? estMbps : pn.cap;
+        if (delivered > bestMbps || (delivered === bestMbps && finalRssi > bestRssi)) {
           bestMbps = delivered;
-          bestRssi = budget.finalRssiDbm;
+          bestRssi = finalRssi;
           rssiDbm[index] = bestRssi;
           mbps[index] = delivered;
-          bestNodeIds[index] = node.id;
+          bestNodeIds[index] = pn.node.id;
         }
       }
     }

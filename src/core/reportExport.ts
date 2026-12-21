@@ -35,6 +35,7 @@ export interface RfReportInput {
   backhaul: RfReportBackhaul | null;
   calibrationByRoom: Record<string, string>;
   optimizer: RfReportOptimizer | null;
+  comparingBefore?: boolean;
   generatedAt?: Date;
 }
 
@@ -73,7 +74,7 @@ export function reportFileName(presetId: string, band: FreqBandGhz): string {
 export function buildRfReportMarkdown(input: RfReportInput): string {
   const {
     floorplan, band, primary, satellite, meshEnabled, backhaulMode, metrics, backhaul,
-    calibrationByRoom, optimizer,
+    calibrationByRoom, optimizer, comparingBefore = false,
   } = input;
   const presetId = floorplan.id;
   const generatedAt = input.generatedAt ?? new Date();
@@ -98,6 +99,9 @@ export function buildRfReportMarkdown(input: RfReportInput): string {
 
   lines.push('## Placement');
   lines.push('');
+  if (comparingBefore && optimizer) {
+    lines.push('- Active view: **Before placement** (Compare Before toggle is active; Before vs After table shows both snapshots).');
+  }
   lines.push(`- Node 1 (router): x ${primary.x.toFixed(2)} m, y ${primary.y.toFixed(2)} m`);
   if (meshEnabled && satellite) {
     lines.push(`- Node 2 (mesh): x ${satellite.x.toFixed(2)} m, y ${satellite.y.toFixed(2)} m`);
@@ -131,9 +135,9 @@ export function buildRfReportMarkdown(input: RfReportInput): string {
     }
   }
   lines.push('');
-  lines.push(`- Worst-room RSSI: ${formatDbm(metrics.minRoomRssiDbm)} dBm`);
-  lines.push(`- Mean room throughput: ${Math.round(metrics.meanRoomMbps)} Mbps`);
-  lines.push(`- Dead-zone cell ratio (< \u221280 dBm): ${(metrics.deadZoneRatio * 100).toFixed(1)}%`);
+  lines.push(`- Active view worst-room RSSI: ${formatDbm(metrics.minRoomRssiDbm)} dBm`);
+  lines.push(`- Active view mean room throughput: ${Math.round(metrics.meanRoomMbps)} Mbps`);
+  lines.push(`- Active view dead-zone cell ratio (< \u221280 dBm): ${(metrics.deadZoneRatio * 100).toFixed(1)}%`);
   lines.push('');
 
   lines.push('## Mesh Backhaul');

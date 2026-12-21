@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { Box, Check, Moon, Pause, Play, RotateCw, Share2, Sun, X } from 'lucide-react';
 import type { PhysicsSelfTestResult } from '../core/optimizer';
 import type { FreqBandGhz } from '../core/types';
@@ -40,7 +40,7 @@ export interface TopBarProps {
   state: StudioState;
   isDark: boolean;
   viewMode: ViewMode;
-  shareCopied: boolean;
+  shareStatus: 'idle' | 'copied' | 'url-only';
   onPreset: (presetId: string) => void;
   onBand: (band: FreqBandGhz) => void;
   onDisplay: (mode: DisplayMode) => void;
@@ -51,12 +51,12 @@ export interface TopBarProps {
 }
 
 export function TopBar({
-  state, isDark, viewMode, shareCopied,
+  state, isDark, viewMode, shareStatus,
   onPreset, onBand, onDisplay, onViewMode, onTogglePlaying, onShare, onToggleTheme,
 }: TopBarProps) {
   const rightButton = 'inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[5px] border border-hairline bg-panel px-2 text-[11px] font-medium text-ink transition-colors hover:bg-seg max-lg:h-[23px] max-lg:px-1.5 max-lg:text-[10px]';
   return (
-    <header className="no-scrollbar flex min-h-[50px] shrink-0 flex-wrap items-center gap-1 border-b border-hairline bg-panel px-2 py-1 lg:h-[50px] lg:flex-nowrap lg:overflow-x-auto lg:py-0">
+    <header className="no-scrollbar flex min-h-[50px] shrink-0 flex-wrap items-center gap-1 border-b border-hairline bg-panel px-2 py-1 xl:h-[50px] xl:flex-nowrap xl:overflow-x-auto xl:py-0">
       <div className="flex shrink-0 items-baseline gap-0.5 pr-0.5">
         <span className="text-[14px] font-semibold tracking-[-0.025em] text-ink">Wallfade</span>
         <span className="h-[5px] w-[5px] rounded-full bg-crest" aria-hidden="true" />
@@ -70,7 +70,7 @@ export function TopBar({
         ))}
       </SegGroup>
 
-      <span className="hairline-divider hidden lg:inline-block" aria-hidden="true" />
+      <span className="hairline-divider hidden xl:inline-block" aria-hidden="true" />
 
       <SegGroup label="Frequency band">
         {BAND_OPTIONS.map((band) => (
@@ -80,7 +80,7 @@ export function TopBar({
         ))}
       </SegGroup>
 
-      <span className="hairline-divider hidden lg:inline-block" aria-hidden="true" />
+      <span className="hairline-divider hidden xl:inline-block" aria-hidden="true" />
 
       <SegGroup label="Display mode">
         {DISPLAY_OPTIONS.map((mode) => (
@@ -102,7 +102,7 @@ export function TopBar({
         <span>{state.playing ? 'Pause' : 'Play'}</span>
       </button>
 
-      <span className="hairline-divider hidden lg:inline-block" aria-hidden="true" />
+      <span className="hairline-divider hidden xl:inline-block" aria-hidden="true" />
 
       <SegGroup label="View">
         <SegmentButton active={viewMode === '2d'} onClick={() => onViewMode('2d')} title="Interactive 2D RF drafting studio">
@@ -121,12 +121,14 @@ export function TopBar({
           title="Copy a shareable link to this exact placement and view"
           className={rightButton}
         >
-          {shareCopied ? (
+          {shareStatus === 'copied' ? (
             <Check size={12} strokeWidth={2.3} aria-hidden="true" className="text-strong" />
           ) : (
             <Share2 size={12} strokeWidth={2} aria-hidden="true" />
           )}
-          <span aria-live="polite">{shareCopied ? 'Copied' : 'Share'}</span>
+          <span aria-live="polite">
+            {shareStatus === 'copied' ? 'Copied' : shareStatus === 'url-only' ? 'Link Ready' : 'Share'}
+          </span>
         </button>
         <button
           type="button"
@@ -150,27 +152,55 @@ export interface SelfTestModalProps {
 }
 
 export function SelfTestModal({ open, result, onClose, onRerun }: SelfTestModalProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+
   useEffect(() => {
     if (!open) return;
+    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeBtnRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape') {
+        onClose();
+        return;
+      }
+      if (event.key === 'Tab' && dialogRef.current) {
+        const focusable = Array.from(dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ));
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      openerRef.current?.focus();
+    };
   }, [open, onClose]);
 
   return (
     <div
-      className={open ? 'fixed inset-0 z-50 flex items-center justify-center bg-[rgba(8,12,18,0.45)] p-4' : 'hidden'}
+      className={open ? 'fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[rgba(8,12,18,0.45)] p-4' : 'hidden'}
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="selftest-title"
-        className="panel-shadow w-full max-w-[540px] overflow-hidden rounded-[10px] border border-hairline bg-panel"
+        className="panel-shadow flex max-h-[calc(100vh-2rem)] w-full max-w-[540px] flex-col overflow-hidden rounded-[10px] border border-hairline bg-panel"
       >
-        <div className="flex items-start justify-between gap-3 border-b border-hairline px-4 py-3.5">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-hairline px-4 py-3.5">
           <div>
             <h2 id="selftest-title" className="text-[14px] font-semibold tracking-[-0.01em] text-ink">Engine Self-Test</h2>
             <p className="numeral mt-1 font-mono text-[11px] text-muted" role="status" aria-live="polite">
@@ -187,6 +217,7 @@ export function SelfTestModal({ open, result, onClose, onRerun }: SelfTestModalP
               Re-run
             </button>
             <button
+              ref={closeBtnRef}
               type="button"
               onClick={onClose}
               aria-label="Close self-test"
@@ -196,7 +227,7 @@ export function SelfTestModal({ open, result, onClose, onRerun }: SelfTestModalP
             </button>
           </div>
         </div>
-        <ul className="divide-y divide-hairline">
+        <ul className="min-h-0 flex-1 divide-y divide-hairline overflow-y-auto">
           {result.checks.map((check) => (
             <li key={check.id} className="flex items-start gap-3 px-4 py-2.5">
               <span className={`${check.passed ? 'is-pass' : 'is-fail'} mt-0.5 w-[38px] shrink-0 rounded-[4px] px-1.5 py-0.5 text-center font-mono text-[10px] font-semibold`}>

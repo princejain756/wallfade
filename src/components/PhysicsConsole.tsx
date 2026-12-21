@@ -94,7 +94,10 @@ export function PhysicsConsole({
                 );
               })}
               {budget.hitWalls.length === 0 && !budget.diffractionUsed && (
-                <div className="border-t border-hairline px-2.5 py-[7px] text-muted">No wall crossed · clear line of sight</div>
+                <div className="border-t border-hairline px-2.5 py-[7px]">
+                  <dt className="sr-only">Path</dt>
+                  <dd className="text-muted">No wall crossed · clear line of sight</dd>
+                </div>
               )}
               {budget.diffractionUsed && (
                 <>
@@ -102,8 +105,11 @@ export function PhysicsConsole({
                     <dt className="min-w-0 truncate text-muted">Open-doorway bend</dt>
                     <dd className="numeral shrink-0 font-medium text-fair">{'\u2212'}{budget.diffractionLossDb.toFixed(1)} dB</dd>
                   </div>
-                  <div className="border-t border-hairline px-2.5 py-[6px] font-sans text-[10px] leading-snug text-muted">
-                    One-bend knife-edge route threads an open doorway: 6 dB grazing rising to 11 dB at a full reversal.
+                  <div className="border-t border-hairline px-2.5 py-[6px]">
+                    <dt className="sr-only">Diffraction note</dt>
+                    <dd className="font-sans text-[10px] leading-snug text-muted">
+                      One-bend knife-edge route threads an open doorway: 6 dB grazing rising to 11 dB at a full reversal.
+                    </dd>
                   </div>
                 </>
               )}
@@ -148,8 +154,7 @@ export function PhysicsConsole({
                 <span className="mb-1 block text-[10px] font-medium text-muted">Measured dBm</span>
                 <input
                   type="text"
-                  inputMode="decimal"
-                  maxLength={8}
+                  maxLength={16}
                   placeholder="e.g. -67"
                   value={rawCalibration}
                   onChange={(event) => onCalibrationChange(selectedRoomId, event.target.value)}

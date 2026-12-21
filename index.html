@@ -4,6 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#eceff4" />
+    <link rel="icon" type="image/png" href="./favicon.png" />
+    <link rel="icon" href="./favicon.ico" sizes="any" />
     <meta
       name="description"
       content="Wallfade: local 2D and 3D Wi-Fi RF simulator and socket-constrained router placement optimizer for Indian concrete and Mivan apartments using ITU-R P.2040-3."
@@ -24,6 +26,8 @@
           if (localStorage.getItem('wallfade-theme') === 'dark') {
             document.documentElement.classList.add('dark');
             document.documentElement.style.colorScheme = 'dark';
+            var tc = document.querySelector('meta[name="theme-color"]');
+            if (tc) tc.setAttribute('content', '#0e131a');
           }
         } catch (error) {}
       })();

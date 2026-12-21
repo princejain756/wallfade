@@ -206,7 +206,7 @@ export function InspectorRail({
                   </div>
                   {state.backhaulMode === 'wireless' && backhaul.status === 'choked' && (
                     <p role="alert" className="mt-2 rounded-[6px] border border-weak/40 bg-weak/10 px-2 py-1.5 text-[10.5px] leading-relaxed text-ink">
-                      <strong className="font-semibold text-weak">Wireless backhaul choked{backhaul.hitsRcc ? ' through RCC concrete' : ' through solid walls'}.</strong>{' '}
+                      <strong className="font-semibold text-weak">Wireless backhaul choked{backhaul.hitsRcc ? ' through RCC concrete' : backhaul.hitWalls.length > 0 ? ' through solid walls' : ' over long distance'}.</strong>{' '}
                       Node 2 goodput is capped at {Math.round(backhaul.linkMbps)} Mbps. Run Cat6 to Node 2 or move it to a hallway socket.
                     </p>
                   )}
@@ -313,7 +313,7 @@ export function InspectorRail({
           className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-hairline bg-seg px-2 py-0.5 font-mono text-[10px] font-medium text-ink transition-colors hover:bg-panel"
         >
           <Activity size={11} strokeWidth={2} aria-hidden="true" />
-          <span className="h-[5px] w-[5px] rounded-full bg-strong" aria-hidden="true" />
+          <span className={`h-[5px] w-[5px] rounded-full ${selfTestPassed === selfTestTotal ? 'bg-strong' : 'bg-weak'}`} aria-hidden="true" />
           {selfTestPassed}/{selfTestTotal} checks
         </button>
       </div>

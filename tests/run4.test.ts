@@ -2,13 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { QUALITY_LEGEND, gradeComposite, heatColor, qualityColor } from '../src/components/canvasDraw';
 import { buildRfReportMarkdown, reportFileName } from '../src/core/reportExport';
 import { getPreset } from '../src/core/presets';
+import { evaluateCoverageGrid, traceRayBudget } from '../src/core/rfEngine';
 import {
   WALL_HEIGHT_CUTAWAY, WALL_HEIGHT_FULL, computeBackhaulBeam, computeWallTransforms,
 } from '../src/core/scene3d';
 import type { CoverageGrid, WallSegment } from '../src/core/types';
 import {
-  applyOptimizer, buildFloorplan, buildNodes, createStudioState, formatDbm, formatSigned, getLiveBackhaul, measureStudio,
-  moveNode, setBand, setCalibration, setDisplayMode, setOptimizerMode, setWallMaterial,
+  addCustomWall, applyOptimizer, buildFloorplan, buildNodes, createStudioState, formatDbm, formatSigned,
+  getLiveBackhaul, measureStudio, moveNode, parseCalibration, setBand, setCalibration, setDisplayMode,
+  setOptimizerMode, setWallMaterial,
 } from '../src/state/studioState';
 import {
   decodeShareHash, encodeShareHash, sharePayloadFromState, studioStateFromShare,
@@ -347,5 +349,53 @@ describe('RF color bands and bilinear gradeComposite', () => {
     const nearDead = heatColor(-79);
     expect(nearFair[1]).toBeGreaterThan(145);
     expect(nearDead[1]).toBeLessThan(120);
+  });
+});
+
+describe('regression guards (perf, optimizer, share custom walls, calibration)', () => {
+  it('fast evaluateCoverageGrid matches traceRayBudget exactly across Mivan 2BHK and 3BHK Trap', () => {
+    for (const presetId of ['mivan-2bhk', 'concrete-3bhk']) {
+      const plan = getPreset(presetId);
+      const node = { id: 'primary', position: { ...plan.defaultRouter.position } };
+      const t0 = performance.now();
+      const grid = evaluateCoverageGrid(plan, [node], 5, 112, 83);
+      const elapsed = performance.now() - t0;
+      expect(elapsed).toBeLessThan(120);
+      // Spot-check a dense stride against exact traceRayBudget.
+      for (let row = 0; row < grid.rows; row += 7) {
+        for (let col = 0; col < grid.cols; col += 9) {
+          const pt = { x: (col + 0.5) * plan.widthM / grid.cols, y: (row + 0.5) * plan.heightM / grid.rows };
+          const exact = traceRayBudget(node, pt, plan.walls, 5).finalRssiDbm;
+          expect(Math.abs(grid.rssiDbm[row * grid.cols + col] - exact)).toBeLessThan(1e-5);
+        }
+      }
+    }
+  });
+
+  it('preserves original before snapshot when Optimize Placement is clicked twice', () => {
+    const start = createStudioState('mivan-2bhk');
+    const once = applyOptimizer(start);
+    const twice = applyOptimizer(once);
+    expect(once.optimizer).not.toBeNull();
+    expect(twice.optimizer).not.toBeNull();
+    expect(twice.optimizer!.beforePlacement.primary).toEqual(start.primary);
+    expect(twice.optimizer!.before.minRoomRssiDbm).toBeCloseTo(once.optimizer!.before.minRoomRssiDbm, 4);
+    expect(twice.optimizer!.recommendation).not.toContain('0.0 dB');
+  });
+
+  it('round-trips customWalls inside #s= share URLs', () => {
+    const withWall = addCustomWall(createStudioState('mivan-2bhk'), { x: 3.1, y: 1.2 }, { x: 3.1, y: 3.0 }, 'brick');
+    const hash = encodeShareHash(sharePayloadFromState(withWall, '2d'));
+    const decoded = decodeShareHash(hash);
+    expect(decoded).not.toBeNull();
+    expect(decoded!.customWalls).toHaveLength(1);
+    const restored = studioStateFromShare(decoded!);
+    expect(restored.customWalls).toHaveLength(1);
+    expect(restored.customWalls[0].material).toBe('brick');
+  });
+
+  it('parses pasted dBm strings without truncating units', () => {
+    expect(parseCalibration('-67.5 dBm')).toBe(-67.5);
+    expect(parseCalibration('−67 dBm')).toBe(-67);
   });
 });

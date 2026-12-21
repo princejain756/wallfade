@@ -24,8 +24,11 @@ export default function App() {
   const [state, setState] = useState<StudioState>(() =>
     (initialShare ? studioStateFromShare(initialShare) : createStudioState('mivan-2bhk')));
   const [viewMode, setViewMode] = useState<ViewMode>(initialShare?.viewMode ?? '3d');
-  const [shareCopied, setShareCopied] = useState(false);
+  const [shareStatus, setShareStatus] = useState<'idle' | 'copied' | 'url-only'>('idle');
   const shareTimerRef = useRef<number | null>(null);
+  const lastSharedHashRef = useRef<string | null>(
+    typeof window !== 'undefined' && window.location.hash.startsWith('#s=') ? window.location.hash : null,
+  );
   const [isDark, setIsDark] = useState<boolean>(() =>
     typeof document !== 'undefined' && document.documentElement.classList.contains('dark'));
   const [hoverPoint, setHoverPoint] = useState<Point2D | null>(null);
@@ -116,23 +119,54 @@ export default function App() {
     if (shareTimerRef.current !== null) window.clearTimeout(shareTimerRef.current);
   }, []);
 
+  useEffect(() => {
+    const onHashChange = () => {
+      const decoded = decodeShareHash(window.location.hash);
+      if (!decoded) return;
+      lastSharedHashRef.current = window.location.hash;
+      setState(studioStateFromShare(decoded));
+      setViewMode(decoded.viewMode);
+      setHoverPoint(null);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  useEffect(() => {
+    const currentHash = encodeShareHash(sharePayloadFromState(state, viewMode));
+    if (lastSharedHashRef.current && currentHash !== lastSharedHashRef.current) {
+      lastSharedHashRef.current = null;
+      if (window.location.hash.startsWith('#s=')) {
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+      }
+    }
+  }, [state.presetId, state.band, state.displayMode, state.primary, state.satellite, state.meshEnabled, state.backhaulMode, state.wallOverrides, state.customWalls, viewMode]);
+
   const handleShare = () => {
     const hash = encodeShareHash(sharePayloadFromState(state, viewMode));
+    lastSharedHashRef.current = hash;
     window.location.hash = hash;
     const url = `${window.location.origin}${window.location.pathname}${window.location.search}${hash}`;
-    try {
-      void navigator.clipboard?.writeText(url).catch(() => { /* clipboard permission denied */ });
-    } catch { /* clipboard unavailable */ }
-    setShareCopied(true);
-    if (shareTimerRef.current !== null) window.clearTimeout(shareTimerRef.current);
-    shareTimerRef.current = window.setTimeout(() => setShareCopied(false), 1800);
+    const showStatus = (next: 'copied' | 'url-only') => {
+      setShareStatus(next);
+      if (shareTimerRef.current !== null) window.clearTimeout(shareTimerRef.current);
+      shareTimerRef.current = window.setTimeout(() => setShareStatus('idle'), 2000);
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      void navigator.clipboard.writeText(url).then(
+        () => showStatus('copied'),
+        () => showStatus('url-only'),
+      );
+    } else {
+      showStatus('url-only');
+    }
   };
 
   const handleExportReport = () => {
     const markdown = buildRfReportMarkdown({
       floorplan, band, primary: state.primary, satellite: state.satellite, meshEnabled: state.meshEnabled,
       backhaulMode: state.backhaulMode, metrics, backhaul, calibrationByRoom: state.calibrationByRoom,
-      optimizer: state.optimizer,
+      optimizer: state.optimizer, comparingBefore: state.comparingBefore,
     });
     const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -166,7 +200,7 @@ export default function App() {
         state={state}
         isDark={isDark}
         viewMode={viewMode}
-        shareCopied={shareCopied}
+        shareStatus={shareStatus}
         onPreset={handlePreset}
         onBand={handleBand}
         onDisplay={handleDisplay}

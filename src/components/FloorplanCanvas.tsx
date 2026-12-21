@@ -86,6 +86,8 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
   const sizeRef = useRef({ w: 0, h: 0 });
 
   const dragRef = useRef<{ nodeId: 'primary' | 'satellite'; pointerId: number } | null>(null);
+  const pendingMoveRef = useRef<{ nodeId: 'primary' | 'satellite'; target: Point2D } | null>(null);
+  const moveRafRef = useRef<number | null>(null);
   const draftRef = useRef<DraftWall | null>(null);
   const clickRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
   const snapSocketRef = useRef<string | null>(null);
@@ -125,9 +127,15 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
   }, []);
 
   useEffect(() => {
-    engineRef.current = new FdtdWaveEngine(floorplan, nodes, band);
+    const nextEngine = new FdtdWaveEngine(floorplan, nodes, band);
+    if (!latestRef.current.playing) nextEngine.step(45);
+    engineRef.current = nextEngine;
     dirtyRef.current = true;
   }, [floorplan, nodes, band]);
+
+  useEffect(() => () => {
+    if (moveRafRef.current !== null) cancelAnimationFrame(moveRafRef.current);
+  }, []);
 
   useEffect(() => {
     dirtyRef.current = true;
@@ -576,7 +584,15 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
       const socket = findSocketAt(floorplan, world, 0.35);
       snapSocketRef.current = socket ? socket.id : null;
       const target = socket ? socket.position : snapToPlan(world, floorplan);
-      onMoveNode(drag.nodeId, target);
+      pendingMoveRef.current = { nodeId: drag.nodeId, target };
+      if (moveRafRef.current === null) {
+        moveRafRef.current = requestAnimationFrame(() => {
+          moveRafRef.current = null;
+          const pending = pendingMoveRef.current;
+          pendingMoveRef.current = null;
+          if (pending) latestRef.current.onMoveNode(pending.nodeId, pending.target);
+        });
+      }
       dirtyRef.current = true;
       return;
     }
@@ -692,7 +708,7 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
 
       <div
         ref={areaRef}
-        className={`relative flex min-h-0 flex-1 items-center justify-center px-3 pt-14 sm:px-5 sm:pt-14 ${toolMode === 'paint' ? 'pb-[148px] sm:pb-[112px]' : 'pb-[72px] sm:pb-[68px]'}`}
+        className={`relative flex min-h-0 flex-1 items-center justify-center px-3 pt-14 sm:px-5 sm:pt-14 max-sm:pb-2 ${toolMode === 'paint' ? 'pb-[148px] sm:pb-[112px]' : 'pb-[72px] sm:pb-[68px]'}`}
       >
         <div
           className="panel-shadow relative overflow-hidden rounded-[4px] border border-hairline bg-panel"
@@ -717,7 +733,7 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
         </div>
       </div>
 
-      <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex flex-col items-center gap-1.5 px-3">
+      <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex flex-col items-center gap-1.5 px-3 max-sm:static max-sm:mt-2 max-sm:pb-3">
         {toolMode === 'paint' && (
           <div className="panel-shadow pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-[10px] border border-hairline bg-panel/95 px-2 py-1.5">
             <span className="px-1.5 text-[10.5px] font-medium text-muted">Wall material</span>
@@ -793,7 +809,7 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
 
           <span className="mx-0.5 h-5 w-px shrink-0 bg-hairline" aria-hidden="true" />
 
-          <label className={`${dockButton} cursor-pointer text-muted hover:bg-seg hover:text-ink`} title="Load a local PNG or JPG floorplan underlay. Nothing leaves this browser.">
+          <label className={`${dockButton} cursor-pointer text-muted hover:bg-seg hover:text-ink focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-crest`} title="Load a local PNG or JPG floorplan underlay. Nothing leaves this browser.">
             <ImageIcon size={12} strokeWidth={2.1} aria-hidden="true" />
             Floorplan Image
             <input type="file" accept="image/png,image/jpeg" className="sr-only" onChange={handleFile} />

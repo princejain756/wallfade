@@ -1,5 +1,5 @@
 import { getPreset } from '../core/presets';
-import type { FreqBandGhz, Point2D, WallMaterial } from '../core/types';
+import type { FreqBandGhz, Point2D, WallMaterial, WallSegment } from '../core/types';
 import { createStudioState, type BackhaulMode, type DisplayMode, type StudioState } from './studioState';
 
 export type ViewMode = '2d' | '3d';
@@ -14,6 +14,7 @@ export interface SharePayload {
   meshEnabled: boolean;
   backhaulMode: BackhaulMode;
   wallOverrides: Record<string, WallMaterial>;
+  customWalls?: WallSegment[];
 }
 
 const BANDS: readonly FreqBandGhz[] = [2.4, 5, 6];
@@ -63,7 +64,15 @@ function readPoint(value: unknown, widthM: number, heightM: number): Point2D | n
 }
 
 export function encodeShareHash(payload: SharePayload): string {
-  const compact = {
+  const customWalls = (payload.customWalls ?? []).map((wall) => [
+    wall.id,
+    Math.round(wall.start.x * 1000) / 1000,
+    Math.round(wall.start.y * 1000) / 1000,
+    Math.round(wall.end.x * 1000) / 1000,
+    Math.round(wall.end.y * 1000) / 1000,
+    wall.material,
+  ]);
+  const compact: Record<string, unknown> = {
     p: payload.presetId,
     b: payload.band,
     v: payload.viewMode,
@@ -75,6 +84,7 @@ export function encodeShareHash(payload: SharePayload): string {
     h: payload.backhaulMode,
     w: payload.wallOverrides,
   };
+  if (customWalls.length > 0) compact.c = customWalls;
   return `${HASH_PREFIX}${encodeBase64Url(JSON.stringify(compact))}`;
 }
 
@@ -132,6 +142,20 @@ export function decodeShareHash(hash: string): SharePayload | null {
     wallOverrides[wallId] = material;
   }
 
+  const customWalls: WallSegment[] = [];
+  if (parsed.c !== undefined) {
+    if (!Array.isArray(parsed.c) || parsed.c.length > 64) return null;
+    for (const entry of parsed.c) {
+      if (!Array.isArray(entry) || entry.length !== 6) return null;
+      const [id, x1, y1, x2, y2, material] = entry;
+      if (typeof id !== 'string' || !id || !isWallMaterial(material)) return null;
+      const start = readPoint({ x: x1, y: y1 }, preset.widthM, preset.heightM);
+      const end = readPoint({ x: x2, y: y2 }, preset.widthM, preset.heightM);
+      if (!start || !end) return null;
+      customWalls.push({ id, start, end, material });
+    }
+  }
+
   return {
     presetId,
     band,
@@ -142,6 +166,7 @@ export function decodeShareHash(hash: string): SharePayload | null {
     meshEnabled: parsed.m,
     backhaulMode: parsed.h as BackhaulMode,
     wallOverrides,
+    ...(customWalls.length > 0 ? { customWalls } : {}),
   };
 }
 
@@ -156,6 +181,9 @@ export function sharePayloadFromState(state: StudioState, viewMode: ViewMode): S
     meshEnabled: state.meshEnabled,
     backhaulMode: state.backhaulMode,
     wallOverrides: { ...state.wallOverrides },
+    ...(state.customWalls.length > 0
+      ? { customWalls: state.customWalls.map((wall) => ({ ...wall, start: { ...wall.start }, end: { ...wall.end } })) }
+      : {}),
   };
 }
 
@@ -170,5 +198,6 @@ export function studioStateFromShare(payload: SharePayload): StudioState {
     meshEnabled: payload.meshEnabled,
     backhaulMode: payload.backhaulMode,
     wallOverrides: { ...payload.wallOverrides },
+    customWalls: (payload.customWalls ?? []).map((wall) => ({ ...wall, start: { ...wall.start }, end: { ...wall.end } })),
   };
 }

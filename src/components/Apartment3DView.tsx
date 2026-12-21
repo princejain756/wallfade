@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Armchair, Box, Compass, Layers, Orbit, Pause, Play } from 'lucide-react';
+import { Armchair, Box, Compass, Layers, Orbit, Pause, Play, Tag } from 'lucide-react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
@@ -10,7 +10,7 @@ import { getFurnitureForPreset, type FurnitureAssetKey } from '../core/furniture
 import type { RoomMetric } from '../core/optimizer';
 import { computeBackhaulBeam, computeWallTransforms, WALL_HEIGHT_CUTAWAY, WALL_HEIGHT_FULL, type WallHeightMode } from '../core/scene3d';
 import type { BackhaulStatus, CoverageGrid, Floorplan, FreqBandGhz, Point2D, RouterNode, WallMaterial } from '../core/types';
-import { DISPLAY_OPTIONS, formatDbm, type DisplayMode, type MeshBackhaulInfo } from '../state/studioState';
+import { DISPLAY_OPTIONS, formatDbm, type DisplayMode, type MeshBackhaulInfo, type OptimizerSnapshot } from '../state/studioState';
 import { FDTD_HEIGHT, FDTD_WIDTH, gradeComposite, QUALITY_LEGEND, qualityColor } from './canvasDraw';
 
 export interface Apartment3DViewProps {
@@ -23,6 +23,10 @@ export interface Apartment3DViewProps {
   playing: boolean;
   isDark: boolean;
   backhaul: MeshBackhaulInfo | null;
+  optimizer: OptimizerSnapshot | null;
+  comparingBefore: boolean;
+  worstRoomId: string;
+  activeRoomId: string;
   onDisplay: (mode: DisplayMode) => void;
   onTogglePlaying: () => void;
   onMoveNode?: (nodeId: 'primary' | 'satellite', position: Point2D) => void;
@@ -211,10 +215,11 @@ function aspectDistScale(aspect: number): number {
 
 function isoView(plan: Floorplan, aspect = 1.4): { pos: THREE.Vector3; target: THREE.Vector3 } {
   const span = Math.max(plan.widthM, plan.heightM);
-  const target = new THREE.Vector3(plan.widthM / 2, 0.35, plan.heightM / 2);
+  const target = new THREE.Vector3(plan.widthM / 2, 0.22, plan.heightM / 2);
+  const desktopScale = aspect >= 1.05 ? 0.86 : aspectDistScale(aspect);
   const baseOffset = new THREE.Vector3(plan.widthM * 0.62, span * 1.24, plan.heightM * 1.82).sub(target);
   return {
-    pos: target.clone().add(baseOffset.multiplyScalar(aspectDistScale(aspect))),
+    pos: target.clone().add(baseOffset.multiplyScalar(desktopScale)),
     target,
   };
 }
@@ -260,6 +265,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const badgeEls = useRef<Map<string, HTMLDivElement | null>>(new Map());
   const nodeBadgeEls = useRef<Map<string, HTMLDivElement | null>>(new Map());
+  const ghostBadgeRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<FdtdWaveEngine | null>(null);
   const rebuildRef = useRef(true);
   const latestRef = useRef(props);
@@ -268,6 +274,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
   const [wallMode, setWallMode] = useState<WallHeightMode>('cutaway');
   const [autoOrbit, setAutoOrbit] = useState(false);
   const [showFurniture, setShowFurniture] = useState(true);
+  const [showAllLabels, setShowAllLabels] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [cameraPreset, setCameraPreset] = useState<'iso' | 'top'>('iso');
 
@@ -277,6 +284,8 @@ export function Apartment3DView(props: Apartment3DViewProps) {
   autoOrbitRef.current = autoOrbit;
   const showFurnitureRef = useRef(true);
   showFurnitureRef.current = showFurniture;
+  const showAllLabelsRef = useRef(false);
+  showAllLabelsRef.current = showAllLabels;
   const cameraPresetRef = useRef<'iso' | 'top'>('iso');
   cameraPresetRef.current = cameraPreset;
 
@@ -298,7 +307,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
 
   useEffect(() => {
     rebuildRef.current = true;
-  }, [props.floorplan, props.displayCoverage, props.displayMode, props.isDark, props.backhaul, wallMode, showFurniture]);
+  }, [props.floorplan, props.displayCoverage, props.displayMode, props.isDark, props.backhaul, props.optimizer, props.comparingBefore, props.worstRoomId, props.activeRoomId, wallMode, showFurniture]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -571,6 +580,87 @@ export function Apartment3DView(props: Apartment3DViewProps) {
         world.add(dot);
       }
 
+      // Exact floor probe crosshairs tying every room dBm reading to its physical sample coordinate.
+      for (const room of plan.rooms) {
+        const isFocus = room.id === current.worstRoomId || room.id === current.activeRoomId;
+        const ringColor = room.id === current.worstRoomId ? (dark ? 0xfacc15 : 0xd97706) : (dark ? 0xe2e8f0 : 0x334155);
+        const probeRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.085, isFocus ? 0.135 : 0.115, 24),
+          new THREE.MeshBasicMaterial({
+            color: ringColor,
+            transparent: true,
+            opacity: isFocus ? 0.85 : 0.35,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            toneMapped: false,
+          }),
+        );
+        probeRing.rotation.x = -Math.PI / 2;
+        probeRing.position.set(room.samplePoint.x, 0.021, room.samplePoint.y);
+        world.add(probeRing);
+        const probeDot = new THREE.Mesh(
+          new THREE.CircleGeometry(0.032, 14),
+          new THREE.MeshBasicMaterial({
+            color: ringColor,
+            transparent: true,
+            opacity: isFocus ? 0.95 : 0.45,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            toneMapped: false,
+          }),
+        );
+        probeDot.rotation.x = -Math.PI / 2;
+        probeDot.position.set(room.samplePoint.x, 0.022, room.samplePoint.y);
+        world.add(probeDot);
+      }
+
+      // Spatial Before ghost + elevated trajectory arc when Optimize Placement moved the primary router.
+      const primaryNode = current.nodes.find((n) => n.id === 'primary');
+      if (current.optimizer && !current.comparingBefore && primaryNode) {
+        const oldPos = current.optimizer.beforePlacement.primary;
+        const moveDist = Math.hypot(primaryNode.position.x - oldPos.x, primaryNode.position.y - oldPos.y);
+        if (moveDist > 0.25) {
+          const ghostRing = new THREE.Mesh(
+            new THREE.RingGeometry(0.18, 0.24, 32),
+            new THREE.MeshBasicMaterial({
+              color: 0xf87171,
+              transparent: true,
+              opacity: 0.72,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+              toneMapped: false,
+            }),
+          );
+          ghostRing.rotation.x = -Math.PI / 2;
+          ghostRing.position.set(oldPos.x, 0.025, oldPos.y);
+          world.add(ghostRing);
+
+          const ghostPin = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.025, 0.025, 0.36, 12),
+            new THREE.MeshBasicMaterial({ color: 0xf87171, transparent: true, opacity: 0.65, toneMapped: false }),
+          );
+          ghostPin.position.set(oldPos.x, 0.19, oldPos.y);
+          world.add(ghostPin);
+
+          const startArc = new THREE.Vector3(oldPos.x, 0.34, oldPos.y);
+          const endArc = new THREE.Vector3(primaryNode.position.x, 0.34, primaryNode.position.y);
+          const midArc = startArc.clone().lerp(endArc, 0.5);
+          midArc.y = Math.min(1.65, 0.95 + moveDist * 0.08);
+          const moveCurve = new THREE.CatmullRomCurve3([startArc, midArc, endArc]);
+          const moveTube = new THREE.Mesh(
+            new THREE.TubeGeometry(moveCurve, 36, 0.024, 8, false),
+            new THREE.MeshBasicMaterial({
+              color: 0xf59e0b,
+              transparent: true,
+              opacity: 0.78,
+              depthWrite: false,
+              toneMapped: false,
+            }),
+          );
+          world.add(moveTube);
+        }
+      }
+
       // Real Meshy PBR furniture models mounted cleanly inside each room.
       if (showFurnitureRef.current) {
         const furnitureGroup = new THREE.Group();
@@ -791,6 +881,11 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       for (const room of rooms) {
         const el = badgeEls.current.get(room.id);
         if (!el) continue;
+        const showThis = showAllLabelsRef.current || room.id === latestRef.current.worstRoomId || room.id === latestRef.current.activeRoomId;
+        if (!showThis) {
+          el.style.opacity = '0';
+          continue;
+        }
         const anchor = anchorOverrides?.[room.id];
         const ax = anchor ? anchor[0] : room.samplePoint.x;
         const az = anchor ? anchor[1] : room.samplePoint.y;
@@ -837,6 +932,26 @@ export function Apartment3DView(props: Apartment3DViewProps) {
         const ny = Math.max(minY, Math.min(maxY, (-projected.y * 0.5 + 0.5) * size.h));
         nel.style.opacity = '1';
         nel.style.transform = `translate(${nx.toFixed(1)}px, ${ny.toFixed(1)}px) translate(-50%, -50%)`;
+      }
+      // Project Before ghost pill if router moved.
+      const gEl = ghostBadgeRef.current;
+      const opt = latestRef.current.optimizer;
+      const pri = latestRef.current.nodes.find((n) => n.id === 'primary');
+      if (gEl) {
+        if (opt && !latestRef.current.comparingBefore && pri && Math.hypot(pri.position.x - opt.beforePlacement.primary.x, pri.position.y - opt.beforePlacement.primary.y) > 0.25) {
+          projected.set(opt.beforePlacement.primary.x, 0.62, opt.beforePlacement.primary.y).project(camera);
+          const onScreen = projected.z < 1 && projected.x > -1.15 && projected.x < 1.15 && projected.y > -1.15 && projected.y < 1.15;
+          if (onScreen) {
+            const gx = Math.max(48, Math.min(size.w - 48, (projected.x * 0.5 + 0.5) * size.w));
+            const gy = Math.max(minY, Math.min(maxY, (-projected.y * 0.5 + 0.5) * size.h));
+            gEl.style.opacity = '1';
+            gEl.style.transform = `translate(${gx.toFixed(1)}px, ${gy.toFixed(1)}px) translate(-50%, -50%)`;
+          } else {
+            gEl.style.opacity = '0';
+          }
+        } else {
+          gEl.style.opacity = '0';
+        }
       }
     };
 
@@ -1044,6 +1159,16 @@ export function Apartment3DView(props: Apartment3DViewProps) {
                 </div>
               );
             })}
+            <div
+              ref={ghostBadgeRef}
+              className="absolute left-0 top-0 select-none whitespace-nowrap opacity-0"
+              style={{ willChange: 'transform' }}
+            >
+              <div className="flex items-center gap-1 rounded-full border border-rose-400/70 bg-panel/95 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-rose-400 shadow-[0_2px_8px_rgba(8,12,18,0.28)]">
+                <span className="h-[5px] w-[5px] rounded-full bg-rose-400" aria-hidden="true" />
+                Before
+              </div>
+            </div>
           </div>
 
           <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-3">
@@ -1087,6 +1212,16 @@ export function Apartment3DView(props: Apartment3DViewProps) {
               >
                 <Armchair size={12} strokeWidth={2.1} aria-hidden="true" />
                 Furniture
+              </button>
+              <button
+                type="button"
+                aria-pressed={showAllLabels}
+                onClick={() => setShowAllLabels((enabled) => !enabled)}
+                title="Show all room labels or only focused rooms"
+                className={`${dockButton} ${showAllLabels ? activeDock : idleDock}`}
+              >
+                <Tag size={12} strokeWidth={2.1} aria-hidden="true" />
+                All Labels
               </button>
 
               <span className="mx-0.5 hidden h-5 w-px shrink-0 bg-hairline sm:block" aria-hidden="true" />

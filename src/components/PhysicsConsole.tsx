@@ -207,12 +207,12 @@ export function PhysicsConsole({
         </div>
       )}
 
-      <footer className="mt-3 border-t border-hairline pt-2.5 text-[10px] leading-relaxed text-muted">
+      <footer className={open ? 'mt-3 border-t border-hairline pt-2.5 text-[10px] leading-relaxed text-muted' : 'hidden'}>
         <p>
           Illustrative 2D FDTD wave propagation paired with deterministic ITU-R P.2040-3 ray-cast dBm math. Animated waves are a scalar visual aid, not a GHz-resolved electromagnetic simulation, in both 2D Studio and 3D Cutaway.
         </p>
         <p className="mt-0.5">
-          Calibrated apartment losses are synthetic estimates, not a site survey. Runs locally, no uploads.
+          ±4 dB model uncertainty · +23 dBm EIRP · Synthetic apartment losses, not a site survey. Runs locally, no uploads.
         </p>
       </footer>
     </section>

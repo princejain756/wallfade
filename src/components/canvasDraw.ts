@@ -11,7 +11,8 @@ const CRIMSON: Rgb = [214, 44, 52];
 const AMBER_ORANGE: Rgb = [242, 118, 34];
 const GOLD_SAND: Rgb = [234, 179, 54];
 const SAGE_EMERALD: Rgb = [36, 176, 132];
-const DEEP_TEAL: Rgb = [18, 152, 128];
+const AQUA_STRONG: Rgb = [14, 186, 168];
+const CYAN_CORE: Rgb = [46, 228, 224];
 const NEUTRAL: Rgb = [100, 116, 139];
 
 export interface QualityLegendEntry {
@@ -22,8 +23,8 @@ export interface QualityLegendEntry {
 
 export const QUALITY_LEGEND: ReadonlyArray<QualityLegendEntry> = [
   { label: 'Strong \u2265 \u221260', color: '#059669' },
-  { label: 'Fair \u221260\u2026\u221270', color: '#CA8A04', gradient: 'linear-gradient(90deg, #10B981, #EAB308)' },
-  { label: 'Weak \u221270\u2026\u221280', color: '#EA580C', gradient: 'linear-gradient(90deg, #F59E0B, #F97316)' },
+  { label: 'Fair \u221261 to \u221270', color: '#CA8A04', gradient: 'linear-gradient(90deg, #10B981, #EAB308)' },
+  { label: 'Weak \u221271 to \u221280', color: '#EA580C', gradient: 'linear-gradient(90deg, #F59E0B, #F97316)' },
   { label: 'Dead < \u221280 dBm', color: '#DC2626' },
 ];
 
@@ -41,8 +42,9 @@ export function heatColor(rssiDbm: number): Rgb {
   if (rssiDbm < -77) return mixRgb(CRIMSON, AMBER_ORANGE, (rssiDbm + 83) / 6);
   if (rssiDbm < -69) return mixRgb(AMBER_ORANGE, GOLD_SAND, (rssiDbm + 77) / 8);
   if (rssiDbm < -60) return mixRgb(GOLD_SAND, SAGE_EMERALD, (rssiDbm + 69) / 9);
-  if (rssiDbm < -35) return mixRgb(SAGE_EMERALD, DEEP_TEAL, (rssiDbm + 60) / 25);
-  return DEEP_TEAL;
+  if (rssiDbm < -46) return mixRgb(SAGE_EMERALD, AQUA_STRONG, (rssiDbm + 60) / 14);
+  if (rssiDbm < -30) return mixRgb(AQUA_STRONG, CYAN_CORE, (rssiDbm + 46) / 16);
+  return CYAN_CORE;
 }
 
 export function qualityColor(rssiDbm: number, isDark = false): string {
@@ -172,10 +174,30 @@ export function gradeComposite(
         tb = waveBase[2] + (cb - waveBase[2]) * mag;
       } else {
         const px = ((x + 0.5) * cols) / width - 0.5;
-        const heat = heatColor(sampleRssiBilinear(grid, px, py));
+        const rssi = sampleRssiBilinear(grid, px, py);
+        const heat = heatColor(rssi);
         tr = heat[0];
         tg = heat[1];
         tb = heat[2];
+        // Subtle topographic iso-dBm contour hairlines at -50, -60, -70, -80 dBm on real apartment grids.
+        if (cols >= 8 && rows >= 8) {
+          const rx = sampleRssiBilinear(grid, px + cols / width, py);
+          const ry = sampleRssiBilinear(grid, px, py + rows / height);
+          const grad = Math.hypot(rx - rssi, ry - rssi);
+          const bandW = Math.max(0.32, grad * 0.65);
+          if (
+            Math.abs(rssi + 50) < bandW ||
+            Math.abs(rssi + 60) < bandW ||
+            Math.abs(rssi + 70) < bandW ||
+            Math.abs(rssi + 80) < bandW
+          ) {
+            const cInk = isDark ? 245 : 15;
+            const cMix = isDark ? 0.28 : 0.2;
+            tr += (cInk - tr) * cMix;
+            tg += (cInk - tg) * cMix;
+            tb += (cInk - tb) * cMix;
+          }
+        }
         if (mode === 'hybrid') {
           const raw = Number.isFinite(field[i]) ? field[i] : 0;
           const tanhVal = Math.tanh(raw * 3.4);

@@ -5,7 +5,7 @@ import type { RoomMetric } from '../core/optimizer';
 import type { CoverageGrid, Floorplan, FreqBandGhz, Point2D, RouterNode, WallMaterial, WallSegment } from '../core/types';
 import {
   DISPLAY_OPTIONS, WALL_MATERIALS, findRoomAt, findSocketAt, formatDbm, snapToPlan,
-  type DisplayMode, type ServingRay, type ToolMode,
+  type DisplayMode, type OptimizerSnapshot, type ServingRay, type ToolMode,
 } from '../state/studioState';
 import {
   QUALITY_LEGEND, drawLabelPill, drawPuck, drawWall, fitText, gradeComposite, qualityColor, roundRect, wallDisplayWidth, wallStyle,
@@ -23,6 +23,8 @@ export interface FloorplanCanvasProps {
   toolMode: ToolMode;
   paintMaterial: WallMaterial;
   selectedRoomId: string | null;
+  optimizer: OptimizerSnapshot | null;
+  comparingBefore: boolean;
   hoverRay: ServingRay | null;
   canUndo: boolean;
   canResetWalls: boolean;
@@ -330,9 +332,21 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
       drawLabelPill(ctx, hoveredSocket.label, hoveredSocket.position.x * scale, hoveredSocket.position.y * scale - 18, isDark, W, H, 10.5);
     }
 
-    // 6. Room name + live dBm / Mbps badges.
+    // 6. Room probe crosshairs + name / live dBm / Mbps badges.
     const metricById = new Map(roomMetrics.map((metric) => [metric.roomId, metric]));
     const k = Math.min(1, Math.max(0.62, scale / 86));
+    for (const room of floorplan.rooms) {
+      const pxProbe = room.samplePoint.x * scale;
+      const pyProbe = room.samplePoint.y * scale;
+      ctx.save();
+      ctx.strokeStyle = isDark ? 'rgba(226,232,240,0.42)' : 'rgba(15,23,42,0.34)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(pxProbe - 6, pyProbe); ctx.lineTo(pxProbe + 6, pyProbe);
+      ctx.moveTo(pxProbe, pyProbe - 6); ctx.lineTo(pxProbe, pyProbe + 6);
+      ctx.stroke();
+      ctx.restore();
+    }
     for (const room of floorplan.rooms) {
       const metric = metricById.get(room.id);
       if (!metric) continue;
@@ -494,11 +508,35 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
       }
     }
 
+    // 9.5 Before ghost + dashed move trajectory when optimizer moved Node 1.
+    const primaryNode = nodes.find((node) => node.id === 'primary');
+    const satelliteNode = nodes.find((node) => node.id === 'satellite');
+    if (props.optimizer && !props.comparingBefore && primaryNode) {
+      const oldPos = props.optimizer.beforePlacement.primary;
+      const moveDist = Math.hypot(primaryNode.position.x - oldPos.x, primaryNode.position.y - oldPos.y);
+      if (moveDist > 0.25) {
+        ctx.save();
+        ctx.strokeStyle = isDark ? 'rgba(251,191,36,0.8)' : 'rgba(217,119,6,0.78)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(oldPos.x * scale, oldPos.y * scale);
+        ctx.lineTo(primaryNode.position.x * scale, primaryNode.position.y * scale);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(oldPos.x * scale, oldPos.y * scale, 10, 0, Math.PI * 2);
+        ctx.strokeStyle = isDark ? '#F87171' : '#DC2626';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        drawLabelPill(ctx, 'Before', oldPos.x * scale, oldPos.y * scale - 18, isDark, W, H, 9.5);
+        ctx.restore();
+      }
+    }
+
     // 10. Draggable router and mesh satellite pucks.
     const puckRadius = Math.max(11, Math.min(15, scale * 0.165));
     const drag = dragRef.current;
-    const primaryNode = nodes.find((node) => node.id === 'primary');
-    const satelliteNode = nodes.find((node) => node.id === 'satellite');
     if (primaryNode) {
       drawPuck(ctx, {
         x: primaryNode.position.x * scale, y: primaryNode.position.y * scale, radius: puckRadius,
@@ -739,6 +777,9 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
           >
             {props.playing ? <Pause size={11} strokeWidth={2.2} /> : <Play size={11} strokeWidth={2.2} />}
           </button>
+          <div className="numeral hidden shrink-0 rounded-[6px] border border-hairline bg-panel/85 px-2.5 py-1.5 font-mono text-[10px] text-muted backdrop-blur-[2px] xl:block">
+            {floorplan.widthM} × {floorplan.heightM} m
+          </div>
         </div>
       </div>
 

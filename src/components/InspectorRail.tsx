@@ -105,32 +105,31 @@ export function InspectorRail({
 
           {optimizer && beforeWorst && afterWorst && (
             <div className="mt-2.5 rounded-[7px] border border-hairline bg-seg px-3 py-2.5">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-[10.5px] font-medium text-muted">
-                  {sameWorstRoom ? `${afterWorst.name} (worst room)` : 'Minimax floor'}
-                </span>
+              <p className="text-[12px] font-semibold leading-snug tracking-[-0.01em] text-ink">
+                {optimizer.mode === 'mesh'
+                  ? `Place Node 1 at ${optimizer.bestSocketLabel}`
+                  : gain > 0.05
+                    ? `Move router to ${optimizer.bestSocketLabel}`
+                    : `Keep router at ${optimizer.bestSocketLabel}`}
+              </p>
+              <div className="mt-1.5 flex items-baseline justify-between gap-2">
+                <div className="flex flex-wrap items-baseline gap-x-1.5 font-mono text-[14.5px] font-semibold leading-none">
+                  <span className="numeral" style={{ color: qualityColor(beforeWorst.rssiDbm, isDark) }}>{formatDbm(beforeWorst.rssiDbm)}</span>
+                  <span className="text-[12px] font-normal text-muted" aria-hidden="true">{'\u2192'}</span>
+                  <span className="numeral" style={{ color: qualityColor(afterWorst.rssiDbm, isDark) }}>{formatDbm(afterWorst.rssiDbm)} dBm</span>
+                </div>
                 <span className="numeral font-mono text-[11.5px] font-semibold" style={{ color: gain >= 0 ? (isDark ? '#34D399' : '#059669') : (isDark ? '#F87171' : '#DC2626') }}>
                   {formatSigned(gain)} dB
                 </span>
               </div>
-              <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 font-mono text-[15px] font-semibold leading-none">
-                <span className="numeral" style={{ color: qualityColor(beforeWorst.rssiDbm, isDark) }}>{formatDbm(beforeWorst.rssiDbm)} dBm</span>
-                <span className="text-[12px] font-normal text-muted" aria-hidden="true">{'\u2192'}</span>
-                <span className="numeral" style={{ color: qualityColor(afterWorst.rssiDbm, isDark) }}>{formatDbm(afterWorst.rssiDbm)} dBm</span>
-              </div>
               <p className="numeral mt-1.5 font-mono text-[10px] leading-snug text-muted">
                 {sameWorstRoom
-                  ? <>Mean {Math.round(optimizer.before.meanRoomMbps)} {'\u2192'} {Math.round(optimizer.after.meanRoomMbps)} Mbps · {optimizer.bestSocketLabel}</>
-                  : <>
-                      {beforeWorst.name}: {formatDbm(beforeWorst.rssiDbm)} {'\u2192'} {beforeWorstAfter ? formatDbm(beforeWorstAfter.rssiDbm) : 'n/a'} dBm · New floor: {afterWorst.name}
-                    </>}
+                  ? <>{afterWorst.name} · Mean {Math.round(optimizer.before.meanRoomMbps)} {'\u2192'} {Math.round(optimizer.after.meanRoomMbps)} Mbps</>
+                  : <>{beforeWorst.name}: {formatDbm(beforeWorst.rssiDbm)} {'\u2192'} {beforeWorstAfter ? formatDbm(beforeWorstAfter.rssiDbm) : 'n/a'} dBm · Floor: {afterWorst.name}</>}
               </p>
-              {!sameWorstRoom && (
-                <p className="mt-1 text-[10px] leading-snug text-muted">
-                  {optimizer.mode === 'mesh'
-                    ? `Node 1: ${optimizer.bestSocketLabel} · Node 2: ${optimizer.satelliteSocketLabel ?? 'satellite socket'}`
-                    : `Router: ${optimizer.bestSocketLabel}`}
-                  {state.comparingBefore ? ' (showing Before)' : ''}
+              {optimizer.mode === 'mesh' && (
+                <p className="mt-0.5 text-[10px] leading-snug text-muted">
+                  Node 2 at {optimizer.satelliteSocketLabel ?? 'satellite socket'}{state.comparingBefore ? ' (showing Before)' : ''}
                 </p>
               )}
               <button
@@ -232,7 +231,7 @@ export function InspectorRail({
         <section aria-labelledby="coverage-title" className="border-t border-hairline px-4 py-3">
           <div className="mb-1.5 flex items-baseline justify-between gap-2">
             <h2 id="coverage-title" className="text-[12.5px] font-semibold tracking-[-0.01em] text-ink">Room Coverage</h2>
-            <span className="numeral font-mono text-[9.5px] text-muted">{state.band} GHz · 80 MHz · 2×2 · ±4 dB</span>
+            <span className="numeral font-mono text-[9.5px] text-muted">Wi-Fi 6 · {state.band} GHz · 80 MHz · 2×2</span>
           </div>
           <table className="w-full border-collapse text-[11px]">
             <thead>
@@ -305,7 +304,7 @@ export function InspectorRail({
         />
       </div>
       <div className="flex shrink-0 items-center justify-between gap-2 border-t border-hairline bg-panel px-4 py-2 text-[10.5px] text-muted">
-        <span className="truncate">Local ITU-R P.2040-3 · Offline</span>
+        <span className="truncate">Wi-Fi 6 · ITU-R P.2040-3</span>
         <button
           type="button"
           onClick={onOpenSelfTest}
@@ -314,7 +313,7 @@ export function InspectorRail({
         >
           <Activity size={11} strokeWidth={2} aria-hidden="true" />
           <span className={`h-[5px] w-[5px] rounded-full ${selfTestPassed === selfTestTotal ? 'bg-strong' : 'bg-weak'}`} aria-hidden="true" />
-          {selfTestPassed}/{selfTestTotal} checks
+          Audit {selfTestPassed}/{selfTestTotal}
         </button>
       </div>
     </aside>

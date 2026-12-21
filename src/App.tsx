@@ -220,6 +220,10 @@ export default function App() {
             playing={state.playing}
             isDark={isDark}
             backhaul={backhaul}
+            optimizer={state.optimizer}
+            comparingBefore={state.comparingBefore}
+            worstRoomId={worstRoom.roomId}
+            activeRoomId={activeRoomId}
             onDisplay={handleDisplay}
             onTogglePlaying={handleTogglePlaying}
             onMoveNode={handleMoveNode}
@@ -238,6 +242,8 @@ export default function App() {
             toolMode={state.toolMode}
             paintMaterial={state.paintMaterial}
             selectedRoomId={activeRoomId}
+            optimizer={state.optimizer}
+            comparingBefore={state.comparingBefore}
             hoverRay={hoverRay}
             canUndo={state.wallHistory.length > 0}
             canResetWalls={Object.keys(state.wallOverrides).length > 0 || state.customWalls.length > 0}

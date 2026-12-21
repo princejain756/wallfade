@@ -368,7 +368,7 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
       const sepText = `\u00b7 ${mbpsText}`;
       const sepW = ctx.measureText(sepText).width;
       if (dbmW + sepW + 2 * k <= innerW) {
-        ctx.fillStyle = muted;
+        ctx.fillStyle = isDark ? '#E2E8F0' : '#1E293B';
         ctx.fillText(sepText, innerX + dbmW + 4 * k, y0 + 30.5 * k);
       }
       ctx.restore();

@@ -58,37 +58,74 @@ export function qualityColor(rssiDbm: number, isDark = false): string {
   return '#DC2626';
 }
 
-/** Smooth bilinear + gentle 3x3 tent lookup over grid-cell centres (display-only) so diagonal doorway bands never stripe. */
+const smoothedGridCache = new WeakMap<CoverageGrid, Float32Array>();
+
+/**
+ * Display-only separable 2-pass [1,4,6,4,1]/16 Gaussian smooth over grid.rssiDbm.
+ * Cached per CoverageGrid instance so 60 FPS renders pay zero smoothing cost while
+ * eliminating diagonal 1-bend doorway banding in 2D Studio and 3D Cutaway.
+ */
+function getSmoothedRssi(grid: CoverageGrid): Float32Array {
+  const cached = smoothedGridCache.get(grid);
+  if (cached) return cached;
+  const { cols, rows, rssiDbm } = grid;
+  const n = cols * rows;
+  const cur = new Float32Array(n);
+  const tmp = new Float32Array(n);
+  for (let i = 0; i < n; i += 1) {
+    cur[i] = Number.isFinite(rssiDbm[i]) ? rssiDbm[i] : -100;
+  }
+  if (cols >= 8 && rows >= 8) {
+    const weights = [1, 4, 6, 4, 1];
+    for (let pass = 0; pass < 2; pass += 1) {
+      for (let y = 0; y < rows; y += 1) {
+        const rowOff = y * cols;
+        for (let x = 0; x < cols; x += 1) {
+          let sum = 0;
+          for (let k = -2; k <= 2; k += 1) {
+            const sx = Math.max(0, Math.min(cols - 1, x + k));
+            sum += cur[rowOff + sx] * weights[k + 2];
+          }
+          tmp[rowOff + x] = sum / 16;
+        }
+      }
+      for (let y = 0; y < rows; y += 1) {
+        const rowOff = y * cols;
+        for (let x = 0; x < cols; x += 1) {
+          let sum = 0;
+          for (let k = -2; k <= 2; k += 1) {
+            const sy = Math.max(0, Math.min(rows - 1, y + k));
+            sum += tmp[sy * cols + x] * weights[k + 2];
+          }
+          cur[rowOff + x] = sum / 16;
+        }
+      }
+    }
+  }
+  smoothedGridCache.set(grid, cur);
+  return cur;
+}
+
+/** Smooth bilinear lookup over the cached display-smoothed RSSI grid so diagonal doorway bands never stripe. */
 function sampleRssiBilinear(grid: CoverageGrid, px: number, py: number): number {
   const cols = grid.cols;
   const rows = grid.rows;
-  const sampleAt = (qx: number, qy: number): number => {
-    const cx = Math.max(0, Math.min(cols - 1, qx));
-    const cy = Math.max(0, Math.min(rows - 1, qy));
-    const x0 = Math.floor(cx);
-    const y0 = Math.floor(cy);
-    const x1 = Math.min(cols - 1, x0 + 1);
-    const y1 = Math.min(rows - 1, y0 + 1);
-    const tx = cx - x0;
-    const ty = cy - y0;
-    const topLeft = grid.rssiDbm[y0 * cols + x0];
-    const topRight = grid.rssiDbm[y0 * cols + x1];
-    const bottomLeft = grid.rssiDbm[y1 * cols + x0];
-    const bottomRight = grid.rssiDbm[y1 * cols + x1];
-    const top = topLeft + (topRight - topLeft) * tx;
-    const bottom = bottomLeft + (bottomRight - bottomLeft) * tx;
-    const v = top + (bottom - top) * ty;
-    return Number.isFinite(v) ? v : -100;
-  };
-  const center = sampleAt(px, py) * 4;
-  const cardinals =
-    (sampleAt(px - 0.85, py) + sampleAt(px + 0.85, py) + sampleAt(px, py - 0.85) + sampleAt(px, py + 0.85)) * 2;
-  const diags =
-    sampleAt(px - 0.85, py - 0.85) +
-    sampleAt(px + 0.85, py - 0.85) +
-    sampleAt(px - 0.85, py + 0.85) +
-    sampleAt(px + 0.85, py + 0.85);
-  return (center + cardinals + diags) / 16;
+  const data = getSmoothedRssi(grid);
+  const cx = Math.max(0, Math.min(cols - 1, px));
+  const cy = Math.max(0, Math.min(rows - 1, py));
+  const x0 = Math.floor(cx);
+  const y0 = Math.floor(cy);
+  const x1 = Math.min(cols - 1, x0 + 1);
+  const y1 = Math.min(rows - 1, y0 + 1);
+  const tx = cx - x0;
+  const ty = cy - y0;
+  const topLeft = data[y0 * cols + x0];
+  const topRight = data[y0 * cols + x1];
+  const bottomLeft = data[y1 * cols + x0];
+  const bottomRight = data[y1 * cols + x1];
+  const top = topLeft + (topRight - topLeft) * tx;
+  const bottom = bottomLeft + (bottomRight - bottomLeft) * tx;
+  return top + (bottom - top) * ty;
 }
 
 /**

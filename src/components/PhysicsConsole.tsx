@@ -131,20 +131,20 @@ export function PhysicsConsole({
             <p className="mt-0.5 text-[10.5px] leading-relaxed text-muted">
               Stand in a room with your phone, note the Wi-Fi dBm reading, and compare it with the model probe.
             </p>
-            <div className="mt-2.5 grid grid-cols-[1fr_112px] gap-2">
-              <label className="block">
+            <div className="mt-2.5 grid grid-cols-[minmax(0,1fr)_104px] gap-2">
+              <label className="block min-w-0">
                 <span className="mb-1 block text-[10px] font-medium text-muted">Room probe</span>
                 <select
                   value={selectedRoomId}
                   onChange={(event) => onSelectRoom(event.target.value)}
-                  className="h-[30px] w-full rounded-[5px] border border-hairline bg-panel px-2 text-[11.5px] text-ink"
+                  className="h-[30px] w-full min-w-0 truncate rounded-[5px] border border-hairline bg-panel px-2 text-[11.5px] text-ink"
                 >
                   {floorplan.rooms.map((room) => (
                     <option key={room.id} value={room.id}>{room.name}</option>
                   ))}
                 </select>
               </label>
-              <label className="block">
+              <label className="block min-w-0">
                 <span className="mb-1 block text-[10px] font-medium text-muted">Measured dBm</span>
                 <input
                   type="text"
@@ -154,7 +154,7 @@ export function PhysicsConsole({
                   value={rawCalibration}
                   onChange={(event) => onCalibrationChange(selectedRoomId, event.target.value)}
                   aria-invalid={invalidCalibration}
-                  className={`numeral h-[30px] w-full rounded-[5px] border bg-panel px-2 font-mono text-[11.5px] text-ink placeholder:text-muted/70 ${
+                  className={`numeral h-[30px] w-full min-w-0 rounded-[5px] border bg-panel px-2 font-mono text-[11.5px] text-ink placeholder:text-muted/70 ${
                     invalidCalibration ? 'border-weak' : 'border-hairline'
                   }`}
                 />

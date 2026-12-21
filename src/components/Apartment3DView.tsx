@@ -733,9 +733,37 @@ export function Apartment3DView(props: Apartment3DViewProps) {
     observer.observe(container);
     resize();
 
+    const ROOM_BADGE_ANCHORS: Readonly<Record<string, Readonly<Record<string, [number, number]>>>> = {
+      'mivan-2bhk': {
+        foyer: [1.2, 1.85],
+        living: [6.4, 1.15],
+        kitchen: [1.55, 6.6],
+        hallway: [4.3, 4.4],
+        master: [3.9, 5.95],
+        study: [8.25, 6.0],
+      },
+      'concrete-3bhk': {
+        living: [2.2, 1.35],
+        kitchen: [6.8, 2.35],
+        utility: [11.0, 1.75],
+        hallway: [5.4, 4.35],
+        'bedroom-1': [2.25, 6.6],
+        'bedroom-2': [6.75, 6.6],
+        'bedroom-3': [11.25, 6.6],
+      },
+      'open-loft': {
+        living: [3.0, 1.35],
+        study: [7.75, 1.15],
+        sleep: [2.25, 5.25],
+        kitchen: [7.0, 5.55],
+      },
+    };
+
     const projected = new THREE.Vector3();
     const updateBadges = () => {
-      const rooms = latestRef.current.floorplan.rooms;
+      const plan = latestRef.current.floorplan;
+      const rooms = plan.rooms;
+      const anchorOverrides = ROOM_BADGE_ANCHORS[plan.id];
       const visible: Array<{ el: HTMLDivElement; sx: number; sy: number }> = [];
       const minX = size.w < 540 ? 64 : 52;
       const maxX = Math.max(minX, size.w - minX);
@@ -744,7 +772,10 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       for (const room of rooms) {
         const el = badgeEls.current.get(room.id);
         if (!el) continue;
-        projected.set(room.samplePoint.x, 1.18, room.samplePoint.y).project(camera);
+        const anchor = anchorOverrides?.[room.id];
+        const ax = anchor ? anchor[0] : room.samplePoint.x;
+        const az = anchor ? anchor[1] : room.samplePoint.y;
+        projected.set(ax, 1.38, az).project(camera);
         const onScreen = projected.z < 1 && projected.x > -1.2 && projected.x < 1.2 && projected.y > -1.2 && projected.y < 1.2;
         if (!onScreen) {
           el.style.opacity = '0';
@@ -914,7 +945,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
                       {formatDbm(metric.rssiDbm)}
                       <span className="max-sm:hidden"> dBm</span>
                     </span>
-                    <span className={`numeral max-sm:hidden font-mono text-[9.5px] font-medium ${props.isDark ? 'text-slate-200' : 'text-slate-700'}`}>{Math.round(metric.mbps)} Mbps</span>
+                    <span className={`numeral max-sm:hidden font-mono text-[9.5px] ${props.isDark ? 'font-medium text-slate-100' : 'font-semibold text-slate-900'}`}>{Math.round(metric.mbps)} Mbps</span>
                   </div>
                 </div>
               );

@@ -6,7 +6,7 @@ Live app: https://wallfade.prince.sh
 
 No account, no backend, and zero external runtime requests. Every asset (fonts, Draco decoder, and 6 PBR 3D models totaling 585 KB) is served same-origin and runs locally in the browser.
 
-![Wallfade 3D cutaway before optimization](docs/3d-hero-before.png)
+![Wallfade Dark RF Lab 3D cutaway hero](docs/hero-dark-16x9.png)
 
 ## What happens on the default Indian Mivan 2BHK (5 GHz)
 

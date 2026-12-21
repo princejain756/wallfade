@@ -59,7 +59,7 @@ export function InspectorRail({
   return (
     <aside className="flex w-[360px] min-h-0 shrink-0 flex-col border-l border-hairline bg-panel max-lg:w-full max-lg:border-l-0 max-lg:border-t">
       <div className="relative min-h-0 flex-1">
-        <div className="rail-scroll h-full overflow-y-auto pb-4 max-lg:overflow-visible">
+        <div className="rail-scroll h-full overflow-y-auto pb-10 max-lg:overflow-visible">
         {/* Placement optimizer */}
         <section aria-labelledby="optimizer-title" className="px-4 pt-3.5 pb-4">
           <div className="mb-2.5 flex items-center justify-between gap-2">

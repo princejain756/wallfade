@@ -1036,22 +1036,22 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
               Underlay · {underlayName || 'floorplan image'} · {Math.round(underlayOpacity * 100)}%
             </div>
           )}
-          {underlayError && (
-            <div role="alert" className="absolute left-2 top-2 flex items-center gap-2 rounded-[5px] border border-weak/50 bg-panel/95 px-2.5 py-1 text-[10.5px] font-medium text-weak">
-              <span>{underlayError}</span>
-              <button type="button" onClick={() => setUnderlayError(null)} className="text-muted hover:text-ink" aria-label="Dismiss image error">×</button>
-            </div>
-          )}
-          {traceStatus && !underlayError && (
-            <div role="status" className="absolute left-2 top-2 flex items-center gap-2 rounded-[5px] border border-crest/50 bg-panel/95 px-2.5 py-1 text-[10.5px] font-medium text-ink">
-              <span>{traceStatus}</span>
-              <button type="button" onClick={() => setTraceStatus(null)} className="text-muted hover:text-ink" aria-label="Dismiss trace status">×</button>
-            </div>
-          )}
         </div>
       </div>
 
       <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex flex-col items-center gap-1.5 px-3 max-sm:static max-sm:mt-2 max-sm:pb-3">
+        {underlayError && (
+          <div role="alert" className="panel-shadow pointer-events-auto flex max-w-full items-center gap-2 rounded-[8px] border border-weak/50 bg-panel/95 px-3 py-1 text-[10.5px] font-medium text-weak">
+            <span>{underlayError}</span>
+            <button type="button" onClick={() => setUnderlayError(null)} className="text-muted hover:text-ink" aria-label="Dismiss image error">×</button>
+          </div>
+        )}
+        {traceStatus && !underlayError && (
+          <div role="status" className="panel-shadow pointer-events-auto flex max-w-full items-center gap-2 rounded-[8px] border border-crest/50 bg-panel/95 px-3 py-1 text-[10.5px] font-medium text-ink">
+            <span>{traceStatus}</span>
+            <button type="button" onClick={() => setTraceStatus(null)} className="text-muted hover:text-ink" aria-label="Dismiss trace status">×</button>
+          </div>
+        )}
         {toolMode === 'paint' && (
           <div className="panel-shadow pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-[10px] border border-hairline bg-panel/95 px-2 py-1.5">
             <span className="px-1.5 text-[10.5px] font-medium text-muted">Wall material</span>

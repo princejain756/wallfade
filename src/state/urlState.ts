@@ -1,7 +1,10 @@
-import { getPreset } from '../core/presets';
-import type { FreqBandGhz, Point2D, WallMaterial, WallSegment } from '../core/types';
 import {
-  MAX_CUSTOM_WALLS, MIN_CUSTOM_WALL_LENGTH_M, MIN_NODE_SEPARATION_M, createStudioState,
+  CUSTOM_FLAT_ID, CUSTOM_HEIGHT_MAX, CUSTOM_HEIGHT_MIN, CUSTOM_WIDTH_MAX, CUSTOM_WIDTH_MIN,
+  buildCustomFlat, getPreset,
+} from '../core/presets';
+import type { FreqBandGhz, Point2D, PowerSocket, WallMaterial, WallSegment } from '../core/types';
+import {
+  MAX_CUSTOM_SOCKETS, MAX_CUSTOM_WALLS, MIN_CUSTOM_WALL_LENGTH_M, MIN_NODE_SEPARATION_M, createStudioState,
   type BackhaulMode, type DisplayMode, type StudioState,
 } from './studioState';
 
@@ -18,6 +21,9 @@ export interface SharePayload {
   backhaulMode: BackhaulMode;
   wallOverrides: Record<string, WallMaterial>;
   customWalls?: WallSegment[];
+  customWidthM?: number;
+  customHeightM?: number;
+  customSockets?: PowerSocket[];
 }
 
 const BANDS: readonly FreqBandGhz[] = [2.4, 5, 6];
@@ -88,6 +94,18 @@ export function encodeShareHash(payload: SharePayload): string {
     w: payload.wallOverrides,
   };
   if (customWalls.length > 0) compact.c = customWalls;
+  if (payload.presetId === CUSTOM_FLAT_ID && payload.customWidthM !== undefined && payload.customHeightM !== undefined) {
+    const w = Math.round(payload.customWidthM * 2) / 2;
+    const h = Math.round(payload.customHeightM * 2) / 2;
+    if (w !== 10 || h !== 8) compact.dm = [w, h];
+  }
+  const customSockets = (payload.customSockets ?? []).slice(0, MAX_CUSTOM_SOCKETS).map((socket) => [
+    socket.id,
+    Math.round(socket.position.x * 1000) / 1000,
+    Math.round(socket.position.y * 1000) / 1000,
+    socket.label.slice(0, 40),
+  ]);
+  if (customSockets.length > 0) compact.k = customSockets;
   return `${HASH_PREFIX}${encodeBase64Url(JSON.stringify(compact))}`;
 }
 
@@ -109,9 +127,22 @@ export function decodeShareHash(hash: string): SharePayload | null {
 
   const presetId = parsed.p;
   if (typeof presetId !== 'string') return null;
+  let customWidthM: number | undefined;
+  let customHeightM: number | undefined;
+  if (parsed.dm !== undefined) {
+    if (presetId !== CUSTOM_FLAT_ID || !Array.isArray(parsed.dm) || parsed.dm.length !== 2) return null;
+    const [w, h] = parsed.dm;
+    if (!isFiniteNumber(w) || !isFiniteNumber(h)) return null;
+    if (w < CUSTOM_WIDTH_MIN || w > CUSTOM_WIDTH_MAX || h < CUSTOM_HEIGHT_MIN || h > CUSTOM_HEIGHT_MAX) return null;
+    customWidthM = Math.round(w * 2) / 2;
+    customHeightM = Math.round(h * 2) / 2;
+  } else if (presetId === CUSTOM_FLAT_ID) {
+    customWidthM = 10;
+    customHeightM = 8;
+  }
   let preset;
   try {
-    preset = getPreset(presetId);
+    preset = presetId === CUSTOM_FLAT_ID ? buildCustomFlat(customWidthM, customHeightM) : getPreset(presetId);
   } catch {
     return null;
   }
@@ -163,6 +194,25 @@ export function decodeShareHash(hash: string): SharePayload | null {
     }
   }
 
+  const customSockets: PowerSocket[] = [];
+  if (parsed.k !== undefined) {
+    if (!Array.isArray(parsed.k) || parsed.k.length > MAX_CUSTOM_SOCKETS) return null;
+    const seenSocketIds = new Set(preset.sockets.map((socket) => socket.id));
+    const acceptedPositions: Point2D[] = preset.sockets.map((socket) => socket.position);
+    for (const entry of parsed.k) {
+      if (!Array.isArray(entry) || entry.length !== 4) return null;
+      const [id, x, y, label] = entry;
+      if (typeof id !== 'string' || !/^socket-[1-9]\d{0,8}$/.test(id) || seenSocketIds.has(id)) return null;
+      if (typeof label !== 'string' || !label.trim() || label.length > 40) return null;
+      const pos = readPoint({ x, y }, preset.widthM, preset.heightM);
+      if (!pos) return null;
+      if (acceptedPositions.some((existing) => Math.hypot(existing.x - pos.x, existing.y - pos.y) < 0.25)) return null;
+      seenSocketIds.add(id);
+      acceptedPositions.push(pos);
+      customSockets.push({ id, label: label.trim(), position: pos });
+    }
+  }
+
   return {
     presetId,
     band,
@@ -174,6 +224,8 @@ export function decodeShareHash(hash: string): SharePayload | null {
     backhaulMode: parsed.h as BackhaulMode,
     wallOverrides,
     ...(customWalls.length > 0 ? { customWalls } : {}),
+    ...(presetId === CUSTOM_FLAT_ID ? { customWidthM, customHeightM } : {}),
+    ...(customSockets.length > 0 ? { customSockets } : {}),
   };
 }
 
@@ -191,6 +243,10 @@ export function sharePayloadFromState(state: StudioState, viewMode: ViewMode): S
     ...(state.customWalls.length > 0
       ? { customWalls: state.customWalls.map((wall) => ({ ...wall, start: { ...wall.start }, end: { ...wall.end } })) }
       : {}),
+    ...(state.presetId === CUSTOM_FLAT_ID ? { customWidthM: state.customWidthM, customHeightM: state.customHeightM } : {}),
+    ...(state.customSockets.length > 0
+      ? { customSockets: state.customSockets.map((socket) => ({ ...socket, position: { ...socket.position } })) }
+      : {}),
   };
 }
 
@@ -201,6 +257,12 @@ export function studioStateFromShare(payload: SharePayload): StudioState {
   for (const wall of customWalls) {
     const match = /^custom-(\d+)$/.exec(wall.id);
     if (match) maxSeq = Math.max(maxSeq, Number(match[1]));
+  }
+  const customSockets = (payload.customSockets ?? []).map((socket) => ({ ...socket, position: { ...socket.position } }));
+  let maxSocketSeq = 0;
+  for (const socket of customSockets) {
+    const match = /^socket-([1-9]\d{0,8})$/.exec(socket.id);
+    if (match) maxSocketSeq = Math.max(maxSocketSeq, Number(match[1]));
   }
   return {
     ...base,
@@ -213,5 +275,9 @@ export function studioStateFromShare(payload: SharePayload): StudioState {
     wallOverrides: { ...payload.wallOverrides },
     customWalls,
     customWallSeq: maxSeq + 1,
+    customWidthM: payload.presetId === CUSTOM_FLAT_ID ? (payload.customWidthM ?? 10) : base.customWidthM,
+    customHeightM: payload.presetId === CUSTOM_FLAT_ID ? (payload.customHeightM ?? 8) : base.customHeightM,
+    customSockets,
+    customSocketSeq: maxSocketSeq + 1,
   };
 }

@@ -38,6 +38,7 @@ export interface RfReportInput {
   comparingBefore?: boolean;
   wallOverrideCount?: number;
   customWallCount?: number;
+  customSocketCount?: number;
   generatedAt?: Date;
 }
 
@@ -79,7 +80,7 @@ export function reportFileName(presetId: string, band: FreqBandGhz): string {
 export function buildRfReportMarkdown(input: RfReportInput): string {
   const {
     floorplan, band, primary, satellite, meshEnabled, backhaulMode, metrics, backhaul,
-    calibrationByRoom, optimizer, comparingBefore = false, wallOverrideCount = 0, customWallCount = 0,
+    calibrationByRoom, optimizer, comparingBefore = false, wallOverrideCount = 0, customWallCount = 0, customSocketCount = 0,
   } = input;
   const presetId = floorplan.id;
   const generatedAt = input.generatedAt ?? new Date();
@@ -92,8 +93,12 @@ export function buildRfReportMarkdown(input: RfReportInput): string {
   lines.push(`- Dimensions: ${floorplan.widthM} m \u00d7 ${floorplan.heightM} m`);
   lines.push(`- Band: ${band} GHz`);
   lines.push(`- Radio model: Wi-Fi 6, ${band} GHz, ${getBandChannelWidthMhz(band)} MHz, 2\u00d72, +${getBandEirpDbm(band)} dBm EIRP`);
-  if (wallOverrideCount > 0 || customWallCount > 0) {
-    lines.push(`- Wall edits: ${wallOverrideCount} overridden, ${customWallCount} custom`);
+  if (wallOverrideCount > 0 || customWallCount > 0 || customSocketCount > 0) {
+    const parts = [];
+    if (wallOverrideCount > 0) parts.push(`${wallOverrideCount} overridden`);
+    if (customWallCount > 0) parts.push(`${customWallCount} custom walls`);
+    if (customSocketCount > 0) parts.push(`${customSocketCount} custom sockets`);
+    lines.push(`- Plan edits: ${parts.join(', ')}`);
   }
   lines.push('');
 

@@ -8,6 +8,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FdtdWaveEngine, renderCompositeToRgba } from '../core/fdtdWave';
 import { getFurnitureForPreset, type FurnitureAssetKey } from '../core/furnitureLayout';
 import type { RoomMetric } from '../core/optimizer';
+import { CUSTOM_FLAT_ID } from '../core/presets';
 import { computeBackhaulBeam, computeWallTransforms, WALL_HEIGHT_CUTAWAY, WALL_HEIGHT_FULL, type WallHeightMode } from '../core/scene3d';
 import type { BackhaulStatus, CoverageGrid, Floorplan, FreqBandGhz, Point2D, RouterNode, WallMaterial } from '../core/types';
 import { DISPLAY_OPTIONS, formatDbm, type DisplayMode, type MeshBackhaulInfo, type OptimizerSnapshot } from '../state/studioState';
@@ -387,8 +388,10 @@ export function Apartment3DView(props: Apartment3DViewProps) {
     scene.background = new THREE.Color(benchColor);
 
     const camera = new THREE.PerspectiveCamera(size.w / size.h < 1 ? 45 : 38, size.w / size.h, 0.1, 240);
-    const initialIso = isoView(props.floorplan, size.w / size.h);
-    camera.position.copy(initialIso.pos);
+    const initialView = cameraPresetRef.current === 'top'
+      ? topView(props.floorplan, size.w / size.h)
+      : isoView(props.floorplan, size.w / size.h);
+    camera.position.copy(initialView.pos);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -396,7 +399,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
     controls.minDistance = 3.5;
     controls.maxDistance = 48;
     controls.maxPolarAngle = Math.PI / 2 - 0.05;
-    controls.target.copy(initialIso.target);
+    controls.target.copy(initialView.target);
     controls.update();
 
     let userMoved = false;
@@ -1079,7 +1082,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       }
       apiRef.current = { goToPreset: () => {}, setAutoOrbit: () => {} };
     };
-  }, [props.floorplan.id]);
+  }, [props.floorplan.id, props.floorplan.widthM, props.floorplan.heightM]);
 
   useEffect(() => {
     setCameraPreset('iso');
@@ -1256,7 +1259,19 @@ export function Apartment3DView(props: Apartment3DViewProps) {
             ))}
           </div>
 
-          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-3">
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex flex-col items-center gap-2 px-3">
+            {floorplan.id === CUSTOM_FLAT_ID && floorplan.walls.length <= 4 && (
+              <div className="panel-shadow pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-[8px] border border-crest/40 bg-panel/95 px-3 py-1.5 text-[11px] text-ink">
+                <span>Custom blank flat ({floorplan.widthM} × {floorplan.heightM} m)</span>
+                <button
+                  type="button"
+                  onClick={onSwitchTo2D}
+                  className="rounded-[5px] bg-ink px-2 py-0.5 text-[10.5px] font-semibold text-bench hover:opacity-90"
+                >
+                  Open 2D Studio to size &amp; auto-trace
+                </button>
+              </div>
+            )}
             <div className="panel-shadow pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-[10px] border border-hairline bg-panel/95 px-2 py-1.5">
               <button
                 type="button"

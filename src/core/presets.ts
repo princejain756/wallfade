@@ -127,7 +127,41 @@ export const PRESETS: Floorplan[] = [
   },
 ];
 
+export const CUSTOM_FLAT_ID = 'custom-flat';
+export const CUSTOM_WIDTH_MIN = 5;
+export const CUSTOM_WIDTH_MAX = 20;
+export const CUSTOM_HEIGHT_MIN = 4;
+export const CUSTOM_HEIGHT_MAX = 16;
+
+export function buildCustomFlat(widthM = 10, heightM = 8): Floorplan {
+  const w = Math.round(Math.min(CUSTOM_WIDTH_MAX, Math.max(CUSTOM_WIDTH_MIN, Number.isFinite(widthM) ? widthM : 10)) * 2) / 2;
+  const h = Math.round(Math.min(CUSTOM_HEIGHT_MAX, Math.max(CUSTOM_HEIGHT_MIN, Number.isFinite(heightM) ? heightM : 8)) * 2) / 2;
+  const entryY = Math.min(0.7, h * 0.25);
+  return {
+    id: CUSTOM_FLAT_ID,
+    name: 'Custom Blank Flat',
+    widthM: w,
+    heightM: h,
+    description: `Custom ${w} m × ${h} m blank floorplan. Upload a brochure PNG/JPG in 2D Studio to auto-trace walls, or draw partitions and add powered sockets manually.`,
+    walls: perimeter(w, h),
+    rooms: [
+      room('nw', 'Zone NW', 0, 0, w / 2, h / 2),
+      room('ne', 'Zone NE', w / 2, 0, w / 2, h / 2),
+      room('sw', 'Zone SW', 0, h / 2, w / 2, h / 2),
+      room('se', 'Zone SE', w / 2, h / 2, w / 2, h / 2),
+    ],
+    sockets: [
+      { id: 'custom-entry', label: 'Entry Wall Socket', position: point(0.18, entryY) },
+      { id: 'custom-north', label: 'North Wall Socket', position: point(w / 2, 0.18) },
+      { id: 'custom-east', label: 'East Wall Socket', position: point(w - 0.18, h / 2) },
+      { id: 'custom-south', label: 'South Wall Socket', position: point(w / 2, h - 0.18) },
+    ],
+    defaultRouter: { id: 'primary', position: point(0.18, entryY) },
+  };
+}
+
 export function getPreset(id: string): Floorplan {
+  if (id === CUSTOM_FLAT_ID) return buildCustomFlat();
   const preset = PRESETS.find((candidate) => candidate.id === id);
   if (!preset) throw new Error(`Unknown preset: ${id}`);
   return preset;

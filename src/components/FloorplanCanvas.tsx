@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { Image as ImageIcon, Move, Pause, Pencil, Play, RotateCcw, Trash2, Undo2 } from 'lucide-react';
+import { Image as ImageIcon, Move, Pause, Pencil, Play, Plug, RotateCcw, ScanLine, Trash2, Undo2 } from 'lucide-react';
 import { FdtdWaveEngine, renderCompositeToRgba } from '../core/fdtdWave';
+import { traceImageToWalls } from '../core/floorplanTrace';
 import type { RoomMetric } from '../core/optimizer';
+import { CUSTOM_FLAT_ID, CUSTOM_HEIGHT_MAX, CUSTOM_HEIGHT_MIN, CUSTOM_WIDTH_MAX, CUSTOM_WIDTH_MIN } from '../core/presets';
 import type { CoverageGrid, Floorplan, FreqBandGhz, Point2D, RouterNode, WallMaterial, WallSegment } from '../core/types';
 import {
-  DISPLAY_OPTIONS, MAX_CUSTOM_WALLS, WALL_MATERIALS, clampToPlan, findRoomAt, findSocketAt, formatDbm, snapToPlan,
+  DISPLAY_OPTIONS, MAX_CUSTOM_SOCKETS, MAX_CUSTOM_WALLS, WALL_MATERIALS, clampToPlan, findRoomAt, findSocketAt, formatDbm, materialShortName, snapToPlan,
   type DisplayMode, type OptimizerSnapshot, type ServingRay, type ToolMode,
 } from '../state/studioState';
 import {
@@ -29,11 +31,18 @@ export interface FloorplanCanvasProps {
   canUndo: boolean;
   canResetWalls: boolean;
   customWallCount: number;
+  customWidthM: number;
+  customHeightM: number;
+  customSocketCount: number;
   onDisplay: (mode: DisplayMode) => void;
   onTogglePlaying: () => void;
   onMoveNode: (nodeId: 'primary' | 'satellite', position: Point2D) => void;
   onPaintWall: (wallId: string, material: WallMaterial) => void;
   onAddWall: (start: Point2D, end: Point2D, material: WallMaterial) => void;
+  onReplaceCustomWalls: (segments: ReadonlyArray<{ start: Point2D; end: Point2D; material: WallMaterial }>) => void;
+  onCustomDimensions: (widthM: number, heightM: number) => void;
+  onAddSocket: (position: Point2D) => void;
+  onRemoveSocket: (socketId: string) => void;
   onUndoWall: () => void;
   onResetWalls: () => void;
   onSelectRoom: (roomId: string | null) => void;
@@ -77,7 +86,9 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
   const {
     floorplan, nodes, band, displayCoverage, roomMetrics, displayMode, playing, isDark, toolMode,
     paintMaterial, selectedRoomId, hoverRay, canUndo, canResetWalls, customWallCount,
-    onMoveNode, onPaintWall, onAddWall, onUndoWall, onResetWalls, onSelectRoom, onHover,
+    customWidthM, customHeightM, customSocketCount,
+    onMoveNode, onPaintWall, onAddWall, onReplaceCustomWalls, onCustomDimensions, onAddSocket,
+    onRemoveSocket, onUndoWall, onResetWalls, onSelectRoom, onHover,
     onToolModeChange, onPaintMaterialChange,
   } = props;
 
@@ -100,6 +111,8 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
   const lastHoverRef = useRef<Point2D | null>(null);
   const kbNodeRef = useRef<'primary' | 'satellite'>('primary');
   const kbWallIdxRef = useRef(0);
+  const kbCursorRef = useRef<Point2D>({ x: floorplan.widthM / 2, y: floorplan.heightM / 2 });
+  const uploadSeqRef = useRef(0);
   const [kbStatus, setKbStatus] = useState('');
 
   const [area, setArea] = useState({ w: 0, h: 0 });
@@ -107,7 +120,30 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
   const [underlayName, setUnderlayName] = useState('');
   const [underlayOpacity, setUnderlayOpacity] = useState(0.45);
   const [underlayError, setUnderlayError] = useState<string | null>(null);
+  const [underlayReady, setUnderlayReady] = useState(false);
+  const [traceStatus, setTraceStatus] = useState<string | null>(null);
+  const [widthDraft, setWidthDraft] = useState(String(customWidthM));
+  const [depthDraft, setDepthDraft] = useState(String(customHeightM));
   const underlayImgRef = useRef<HTMLImageElement | null>(null);
+
+  useEffect(() => {
+    setWidthDraft(String(customWidthM));
+  }, [customWidthM]);
+
+  useEffect(() => {
+    setDepthDraft(String(customHeightM));
+  }, [customHeightM]);
+
+  const commitDimensions = (rawW: string, rawD: string) => {
+    const parsedW = Number(rawW.trim());
+    const parsedD = Number(rawD.trim());
+    const nextW = rawW.trim() !== '' && Number.isFinite(parsedW) ? parsedW : customWidthM;
+    const nextD = rawD.trim() !== '' && Number.isFinite(parsedD) ? parsedD : customHeightM;
+    setTraceStatus(null);
+    onCustomDimensions(nextW, nextD);
+    setWidthDraft(String(Math.round(Math.min(CUSTOM_WIDTH_MAX, Math.max(CUSTOM_WIDTH_MIN, nextW)) * 2) / 2));
+    setDepthDraft(String(Math.round(Math.min(CUSTOM_HEIGHT_MAX, Math.max(CUSTOM_HEIGHT_MIN, nextD)) * 2) / 2));
+  };
 
   const cancelPendingMove = () => {
     if (moveRafRef.current !== null) {
@@ -166,19 +202,32 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
     snapSocketRef.current = null;
     lastHoverRef.current = null;
     kbWallIdxRef.current = 0;
+    kbCursorRef.current = { x: floorplan.widthM / 2, y: floorplan.heightM / 2 };
     dirtyRef.current = true;
   }, [toolMode, floorplan.id]);
 
   useEffect(() => {
+    setTraceStatus(null);
+  }, [floorplan.id]);
+
+  useEffect(() => {
     if (!underlayUrl) {
       underlayImgRef.current = null;
+      setUnderlayReady(false);
       dirtyRef.current = true;
       return;
     }
+    setUnderlayReady(false);
     const image = new window.Image();
-    image.onload = () => { underlayImgRef.current = image; setUnderlayError(null); dirtyRef.current = true; };
+    image.onload = () => {
+      underlayImgRef.current = image;
+      setUnderlayReady(true);
+      setUnderlayError(null);
+      dirtyRef.current = true;
+    };
     image.onerror = () => {
       underlayImgRef.current = null;
+      setUnderlayReady(false);
       setUnderlayUrl(null);
       setUnderlayName('');
       setUnderlayError('Could not load that image file. Try a valid PNG or JPG.');
@@ -335,18 +384,19 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
     const hoverPoint = hoverRay?.point ?? null;
     const hoveredSocket = hoverPoint ? findSocketAt(floorplan, hoverPoint, 0.38) : null;
     for (const socket of floorplan.sockets) {
+      const isCustom = socket.id.startsWith('socket-');
       const x = socket.position.x * scale;
       const y = socket.position.y * scale;
       ctx.save();
       roundRect(ctx, x - 4.2, y - 4.2, 8.4, 8.4, 1.8);
       ctx.fillStyle = isDark ? '#151C26' : '#FFFFFF';
       ctx.fill();
-      ctx.lineWidth = 1.3;
-      ctx.strokeStyle = muted;
+      ctx.lineWidth = isCustom ? 1.8 : 1.3;
+      ctx.strokeStyle = isCustom ? (isDark ? '#34D399' : '#047857') : muted;
       ctx.stroke();
       ctx.beginPath();
       ctx.arc(x, y, 1.5, 0, Math.PI * 2);
-      ctx.fillStyle = ink;
+      ctx.fillStyle = isCustom ? (isDark ? '#34D399' : '#047857') : ink;
       ctx.fill();
       ctx.restore();
     }
@@ -625,6 +675,16 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
       clickRef.current = { x: world.x, y: world.y, pointerId: event.pointerId };
       return;
     }
+    if (toolMode === 'socket') {
+      const existing = findSocketAt(floorplan, world, 0.35);
+      if (existing && existing.id.startsWith('socket-')) {
+        onRemoveSocket(existing.id);
+      } else {
+        onAddSocket(world);
+      }
+      event.preventDefault();
+      return;
+    }
     const wall = findWallAt(floorplan.walls, world, 9 / Math.max(1, scale));
     if (wall) {
       onPaintWall(wall.id, paintMaterial);
@@ -676,6 +736,9 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
     if (toolMode === 'paint') {
       const wall = findWallAt(floorplan.walls, world, 9 / Math.max(1, scale));
       canvas.style.cursor = wall ? 'pointer' : 'crosshair';
+    } else if (toolMode === 'socket') {
+      const existing = findSocketAt(floorplan, world, 0.35);
+      canvas.style.cursor = existing && existing.id.startsWith('socket-') ? 'pointer' : 'copy';
     } else {
       canvas.style.cursor = puck ? 'grab' : 'default';
     }
@@ -757,6 +820,39 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
       }
       return;
     }
+    if (toolMode === 'socket') {
+      const step = event.shiftKey ? 0.5 : 0.2;
+      let dx = 0;
+      let dy = 0;
+      if (event.key === 'ArrowLeft') dx = -step;
+      else if (event.key === 'ArrowRight') dx = step;
+      else if (event.key === 'ArrowUp') dy = -step;
+      else if (event.key === 'ArrowDown') dy = step;
+      if (dx !== 0 || dy !== 0) {
+        event.preventDefault();
+        const next = clampToPlan({ x: kbCursorRef.current.x + dx, y: kbCursorRef.current.y + dy }, floorplan);
+        kbCursorRef.current = next;
+        setKbStatus(`Socket cursor at ${next.x.toFixed(1)} m, ${next.y.toFixed(1)} m. Press Enter to place or Delete to remove.`);
+        return;
+      }
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        onAddSocket(kbCursorRef.current);
+        setKbStatus(`Placed custom socket at ${kbCursorRef.current.x.toFixed(1)} m, ${kbCursorRef.current.y.toFixed(1)} m.`);
+        return;
+      }
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        event.preventDefault();
+        const target = findSocketAt(floorplan, kbCursorRef.current, 0.5);
+        if (target && target.id.startsWith('socket-')) {
+          onRemoveSocket(target.id);
+          setKbStatus(`Removed ${target.label}.`);
+        } else {
+          setKbStatus('No custom socket within 0.5 m of cursor.');
+        }
+      }
+      return;
+    }
     const targetId: 'primary' | 'satellite' = kbNodeRef.current === 'satellite' && hasSatellite ? 'satellite' : 'primary';
     const node = nodes.find((entry) => entry.id === targetId);
     if (!node) return;
@@ -800,16 +896,25 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
       setUnderlayError('Only PNG and JPG floorplan images are supported.');
       return;
     }
+    const seq = uploadSeqRef.current + 1;
+    uploadSeqRef.current = seq;
+    underlayImgRef.current = null;
+    setUnderlayReady(false);
+    setTraceStatus(null);
     setUnderlayError(null);
+    dirtyRef.current = true;
     const reader = new FileReader();
     reader.onload = () => {
+      if (uploadSeqRef.current !== seq) return;
       if (typeof reader.result === 'string') {
         setUnderlayUrl(reader.result);
         setUnderlayName(file.name);
       }
     };
     reader.onerror = () => {
+      if (uploadSeqRef.current !== seq) return;
       underlayImgRef.current = null;
+      setUnderlayReady(false);
       setUnderlayUrl(null);
       setUnderlayName('');
       setUnderlayError('Could not read that image file.');
@@ -819,11 +924,26 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
   };
 
   const removeUnderlay = () => {
+    uploadSeqRef.current += 1;
     setUnderlayUrl(null);
     setUnderlayName('');
     setUnderlayError(null);
+    setUnderlayReady(false);
+    setTraceStatus(null);
     underlayImgRef.current = null;
     dirtyRef.current = true;
+  };
+
+  const handleAutoTrace = () => {
+    const img = underlayImgRef.current;
+    if (!img || !underlayReady) return;
+    const traced = traceImageToWalls(img, floorplan.widthM, floorplan.heightM, { material: paintMaterial });
+    if (traced.length > 0) {
+      onReplaceCustomWalls(traced);
+      setTraceStatus(`Traced ${traced.length} ${materialShortName(paintMaterial)} walls from image. Click Undo to revert.`);
+    } else {
+      setTraceStatus('No clear dark architectural wall lines detected. Draw walls manually in Paint Wall mode.');
+    }
   };
 
   const dockButton = 'inline-flex h-[28px] shrink-0 items-center gap-1.5 rounded-[6px] px-2 text-[11.5px] font-medium whitespace-nowrap transition-colors';
@@ -891,7 +1011,7 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
 
       <div
         ref={areaRef}
-        className={`relative flex min-h-0 flex-1 items-center justify-center px-3 pt-[96px] sm:px-5 sm:pt-14 max-sm:pb-2 ${toolMode === 'paint' ? 'pb-[148px] sm:pb-[112px]' : 'pb-[72px] sm:pb-[68px]'}`}
+        className={`relative flex min-h-0 flex-1 items-center justify-center px-3 pt-[96px] sm:px-5 sm:pt-14 max-sm:pb-2 ${toolMode === 'paint' || toolMode === 'socket' ? 'pb-[148px] sm:pb-[112px]' : 'pb-[72px] sm:pb-[68px]'}`}
       >
         <div
           className="panel-shadow box-content relative overflow-hidden rounded-[4px] border border-hairline bg-panel"
@@ -920,6 +1040,12 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
             <div role="alert" className="absolute left-2 top-2 flex items-center gap-2 rounded-[5px] border border-weak/50 bg-panel/95 px-2.5 py-1 text-[10.5px] font-medium text-weak">
               <span>{underlayError}</span>
               <button type="button" onClick={() => setUnderlayError(null)} className="text-muted hover:text-ink" aria-label="Dismiss image error">×</button>
+            </div>
+          )}
+          {traceStatus && !underlayError && (
+            <div role="status" className="absolute left-2 top-2 flex items-center gap-2 rounded-[5px] border border-crest/50 bg-panel/95 px-2.5 py-1 text-[10.5px] font-medium text-ink">
+              <span>{traceStatus}</span>
+              <button type="button" onClick={() => setTraceStatus(null)} className="text-muted hover:text-ink" aria-label="Dismiss trace status">×</button>
             </div>
           )}
         </div>
@@ -959,6 +1085,13 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
           </div>
         )}
 
+        {toolMode === 'socket' && (
+          <div className="panel-shadow pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-[10px] border border-hairline bg-panel/95 px-3 py-1.5 text-[10.5px] text-muted">
+            <span className="font-medium text-ink">Custom Sockets ({customSocketCount}/{MAX_CUSTOM_SOCKETS})</span>
+            <span>Click floorplan to add a powered wall socket, or click a green custom socket to remove it.</span>
+          </div>
+        )}
+
         <div className="panel-shadow pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-[10px] border border-hairline bg-panel/95 px-2 py-1.5">
           <button
             type="button"
@@ -980,12 +1113,60 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
             <Pencil size={12} strokeWidth={2.1} aria-hidden="true" />
             Paint Wall
           </button>
+          <button
+            type="button"
+            aria-pressed={toolMode === 'socket'}
+            onClick={() => onToolModeChange('socket')}
+            title="Add or remove custom powered wall sockets"
+            className={`${dockButton} ${toolMode === 'socket' ? 'bg-ink text-bench' : 'text-muted hover:bg-seg hover:text-ink'}`}
+          >
+            <Plug size={12} strokeWidth={2.1} aria-hidden="true" />
+            Place Socket
+          </button>
+
+          {floorplan.id === CUSTOM_FLAT_ID && (
+            <>
+              <span className="mx-0.5 h-5 w-px shrink-0 bg-hairline" aria-hidden="true" />
+              <label className="flex h-[28px] items-center gap-1 px-1 text-[10.5px] font-medium text-muted" title="Custom flat width in metres (press Enter or leave field to apply)">
+                <span>W</span>
+                <input
+                  type="number"
+                  min={CUSTOM_WIDTH_MIN}
+                  max={CUSTOM_WIDTH_MAX}
+                  step={0.5}
+                  value={widthDraft}
+                  onChange={(event) => setWidthDraft(event.target.value)}
+                  onBlur={() => commitDimensions(widthDraft, depthDraft)}
+                  onKeyDown={(event) => { if (event.key === 'Enter') commitDimensions(widthDraft, depthDraft); }}
+                  aria-label="Custom flat width in metres"
+                  className="numeral h-[24px] w-[46px] rounded-[4px] border border-hairline bg-seg px-1 font-mono text-[10.5px] text-ink"
+                />
+                <span>m</span>
+              </label>
+              <label className="flex h-[28px] items-center gap-1 px-1 text-[10.5px] font-medium text-muted" title="Custom flat depth in metres (press Enter or leave field to apply)">
+                <span>D</span>
+                <input
+                  type="number"
+                  min={CUSTOM_HEIGHT_MIN}
+                  max={CUSTOM_HEIGHT_MAX}
+                  step={0.5}
+                  value={depthDraft}
+                  onChange={(event) => setDepthDraft(event.target.value)}
+                  onBlur={() => commitDimensions(widthDraft, depthDraft)}
+                  onKeyDown={(event) => { if (event.key === 'Enter') commitDimensions(widthDraft, depthDraft); }}
+                  aria-label="Custom flat depth in metres"
+                  className="numeral h-[24px] w-[46px] rounded-[4px] border border-hairline bg-seg px-1 font-mono text-[10.5px] text-ink"
+                />
+                <span>m</span>
+              </label>
+            </>
+          )}
 
           <span className="mx-0.5 h-5 w-px shrink-0 bg-hairline" aria-hidden="true" />
 
           <button
             type="button"
-            onClick={onUndoWall}
+            onClick={() => { setTraceStatus(null); onUndoWall(); }}
             disabled={!canUndo}
             title="Undo last wall edit"
             className={`${dockButton} text-muted hover:bg-seg hover:text-ink disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent`}
@@ -995,7 +1176,7 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
           </button>
           <button
             type="button"
-            onClick={onResetWalls}
+            onClick={() => { setTraceStatus(null); onResetWalls(); }}
             disabled={!canResetWalls}
             title="Restore preset walls and remove custom walls"
             className={`${dockButton} text-muted hover:bg-seg hover:text-ink disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent`}
@@ -1013,6 +1194,16 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
           </label>
           {underlayUrl && (
             <>
+              <button
+                type="button"
+                disabled={!underlayReady}
+                onClick={handleAutoTrace}
+                title="Detect dark architectural wall lines locally from the uploaded floorplan image"
+                className={`${dockButton} text-ink hover:bg-seg disabled:cursor-not-allowed disabled:opacity-40`}
+              >
+                <ScanLine size={12} strokeWidth={2.1} aria-hidden="true" />
+                Auto-Trace Walls
+              </button>
               <label className="flex h-[28px] items-center gap-1.5 px-1 text-[10.5px] text-muted" title="Floorplan underlay opacity">
                 <span className="sr-only">Floorplan underlay opacity</span>
                 <input

@@ -8,10 +8,11 @@ import { FloorplanCanvas } from './components/FloorplanCanvas';
 import { InspectorRail } from './components/InspectorRail';
 import { SelfTestModal, TopBar } from './components/TopBar';
 import {
-  addCustomWall, applyOptimizer, buildFloorplan, buildNodes, createStudioState, getLiveBackhaul, getWorstRoom,
-  measureStudio, moveNode, resetWalls, servingRay, setBackhaulMode, setBand, setCalibration, setDisplayMode,
-  setOptimizerMode, setPaintMaterial, setSelectedRoom, setToolMode, setWallMaterial, switchPreset,
-  toggleCompareBefore, togglePlaying, undoWall, visualGridRows,
+  addCustomSocket, addCustomWall, applyOptimizer, buildFloorplan, buildNodes, createStudioState, getLiveBackhaul,
+  getWorstRoom, measureStudio, moveNode, removeCustomSocket, replaceCustomWalls, resetWalls, servingRay,
+  setBackhaulMode, setBand, setCalibration, setCustomDimensions, setDisplayMode, setOptimizerMode,
+  setPaintMaterial, setSelectedRoom, setToolMode, setWallMaterial, switchPreset, toggleCompareBefore,
+  togglePlaying, undoWall, visualGridRows,
   type BackhaulMode, type DisplayMode, type OptimizerMode, type ServingRay, type StudioState, type ToolMode,
 } from './state/studioState';
 import {
@@ -40,7 +41,7 @@ export default function App() {
 
   const floorplan = useMemo(
     () => buildFloorplan(state),
-    [state.presetId, state.wallOverrides, state.customWalls],
+    [state.presetId, state.wallOverrides, state.customWalls, state.customWidthM, state.customHeightM, state.customSockets],
   );
   const nodes = useMemo(
     () => buildNodes(state),
@@ -103,6 +104,18 @@ export default function App() {
   const handleAddWall = useCallback((start: Point2D, end: Point2D, material: WallMaterial) => {
     setState((previous) => addCustomWall(previous, start, end, material));
   }, []);
+  const handleReplaceCustomWalls = useCallback((segments: ReadonlyArray<{ start: Point2D; end: Point2D; material: WallMaterial }>) => {
+    setState((previous) => replaceCustomWalls(previous, segments));
+  }, []);
+  const handleCustomDimensions = useCallback((widthM: number, heightM: number) => {
+    setState((previous) => setCustomDimensions(previous, widthM, heightM));
+  }, []);
+  const handleAddSocket = useCallback((position: Point2D) => {
+    setState((previous) => addCustomSocket(previous, position));
+  }, []);
+  const handleRemoveSocket = useCallback((socketId: string) => {
+    setState((previous) => removeCustomSocket(previous, socketId));
+  }, []);
   const handleUndoWall = () => setState((previous) => undoWall(previous));
   const handleResetWalls = () => setState((previous) => resetWalls(previous));
   const handleSelectRoom = useCallback((roomId: string | null) => {
@@ -144,7 +157,11 @@ export default function App() {
         window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
       }
     }
-  }, [state.presetId, state.band, state.displayMode, state.primary, state.satellite, state.meshEnabled, state.backhaulMode, state.wallOverrides, state.customWalls, viewMode]);
+  }, [
+    state.presetId, state.band, state.displayMode, state.primary, state.satellite, state.meshEnabled,
+    state.backhaulMode, state.wallOverrides, state.customWalls, state.customWidthM, state.customHeightM,
+    state.customSockets, viewMode,
+  ]);
 
   const handleShare = () => {
     const hash = encodeShareHash(sharePayloadFromState(state, viewMode));
@@ -173,6 +190,7 @@ export default function App() {
       optimizer: state.optimizer, comparingBefore: state.comparingBefore,
       wallOverrideCount: Object.keys(state.wallOverrides).length,
       customWallCount: state.customWalls.length,
+      customSocketCount: state.customSockets.length,
     });
     const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -254,11 +272,18 @@ export default function App() {
             canUndo={state.wallHistory.length > 0}
             canResetWalls={Object.keys(state.wallOverrides).length > 0 || state.customWalls.length > 0}
             customWallCount={state.customWalls.length}
+            customWidthM={state.customWidthM}
+            customHeightM={state.customHeightM}
+            customSocketCount={state.customSockets.length}
             onDisplay={handleDisplay}
             onTogglePlaying={handleTogglePlaying}
             onMoveNode={handleMoveNode}
             onPaintWall={handlePaintWall}
             onAddWall={handleAddWall}
+            onReplaceCustomWalls={handleReplaceCustomWalls}
+            onCustomDimensions={handleCustomDimensions}
+            onAddSocket={handleAddSocket}
+            onRemoveSocket={handleRemoveSocket}
             onUndoWall={handleUndoWall}
             onResetWalls={handleResetWalls}
             onSelectRoom={handleSelectRoom}

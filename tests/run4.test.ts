@@ -2,17 +2,19 @@ import { describe, expect, it } from 'vitest';
 import { QUALITY_LEGEND, gradeComposite, heatColor, qualityColor } from '../src/components/canvasDraw';
 import { buildRfReportMarkdown, reportFileName } from '../src/core/reportExport';
 import { FdtdWaveEngine } from '../src/core/fdtdWave';
+import { extractWallsFromRgba } from '../src/core/floorplanTrace';
 import { getFurnitureForPreset } from '../src/core/furnitureLayout';
-import { getPreset } from '../src/core/presets';
+import { CUSTOM_FLAT_ID, buildCustomFlat, getPreset } from '../src/core/presets';
 import { evaluateCoverageGrid, traceRayBudget } from '../src/core/rfEngine';
 import {
   WALL_HEIGHT_CUTAWAY, WALL_HEIGHT_FULL, computeBackhaulBeam, computeWallTransforms,
 } from '../src/core/scene3d';
 import type { CoverageGrid, WallSegment } from '../src/core/types';
 import {
-  MAX_CUSTOM_WALLS, addCustomWall, applyOptimizer, buildFloorplan, buildNodes, createStudioState, formatDbm, formatSigned,
-  getLiveBackhaul, measureStudio, moveNode, parseCalibration, setBackhaulMode, setBand, setCalibration, setDisplayMode,
-  setMeshEnabled, setOptimizerMode, setWallMaterial, toggleCompareBefore,
+  MAX_CUSTOM_SOCKETS, MAX_CUSTOM_WALLS, addCustomSocket, addCustomWall, applyOptimizer, buildFloorplan, buildNodes,
+  createStudioState, formatDbm, formatSigned, getLiveBackhaul, measureStudio, moveNode, parseCalibration,
+  removeCustomSocket, replaceCustomWalls, setBackhaulMode, setBand, setCalibration, setCustomDimensions,
+  setDisplayMode, setMeshEnabled, setOptimizerMode, setWallMaterial, toggleCompareBefore, undoWall,
 } from '../src/state/studioState';
 import {
   decodeShareHash, encodeShareHash, sharePayloadFromState, studioStateFromShare,
@@ -532,5 +534,167 @@ describe('Codex gpt-6.3-astra & dual audit regression suite', () => {
 
   it('uses Object.hasOwn in getFurnitureForPreset', () => {
     expect(getFurnitureForPreset('toString')).toEqual([]);
+  });
+});
+
+describe('Custom Flat, custom sockets, and local brochure wall auto-tracer', () => {
+  it('builds Custom Flat with clamped dimensions, resizes safely, and drops degenerate walls', () => {
+    const plan = buildCustomFlat(12.2, 9.7);
+    expect(plan.id).toBe(CUSTOM_FLAT_ID);
+    expect(plan.widthM).toBe(12);
+    expect(plan.heightM).toBe(9.5);
+    expect(plan.rooms).toHaveLength(4);
+    expect(plan.sockets).toHaveLength(4);
+
+    let state = createStudioState(CUSTOM_FLAT_ID);
+    state = addCustomWall(state, { x: 8, y: 1 }, { x: 9.5, y: 1 }, 'concrete_rcc');
+    state = setCustomDimensions(state, 6, 5);
+    expect(state.customWidthM).toBe(6);
+    expect(state.customHeightM).toBe(5);
+    // Clamped wall at x=8..9.5 shrinks to 0 inside 6 m width and must be dropped.
+    expect(state.customWalls).toHaveLength(0);
+    // Clamping preserves bounds even for extreme inputs.
+    const clamped = setCustomDimensions(state, 99, 1);
+    expect(clamped.customWidthM).toBe(20);
+    expect(clamped.customHeightM).toBe(4);
+  });
+
+  it('adds, caps, removes, and round-trips custom sockets and dimensions in #s= share URLs', () => {
+    let state = setCustomDimensions(createStudioState(CUSTOM_FLAT_ID), 12, 9);
+    state = addCustomSocket(state, { x: 5.5, y: 4.5 });
+    state = addCustomSocket(state, { x: 5.55, y: 4.52 }); // too close (< 0.25 m), ignored
+    expect(state.customSockets).toHaveLength(1);
+    expect(state.customSockets[0].id).toBe('socket-1');
+
+    // Share URL round-trip preserves dm and k and advances customSocketSeq.
+    const payload = sharePayloadFromState(state, '2d');
+    const hash = encodeShareHash(payload);
+    const decoded = decodeShareHash(hash);
+    expect(decoded).toEqual(payload);
+    const restored = studioStateFromShare(decoded!);
+    expect(restored.customWidthM).toBe(12);
+    expect(restored.customHeightM).toBe(9);
+    expect(restored.customSockets).toHaveLength(1);
+    const added = addCustomSocket(restored, { x: 3, y: 3 });
+    expect(added.customSockets[1].id).toBe('socket-2');
+
+    // Removing a custom socket works; preset sockets are protected.
+    expect(removeCustomSocket(added, 'custom-entry').customSockets).toHaveLength(2);
+    expect(removeCustomSocket(added, 'socket-1').customSockets).toHaveLength(1);
+
+    // Enforces MAX_CUSTOM_SOCKETS cap.
+    let capped = createStudioState(CUSTOM_FLAT_ID);
+    for (let i = 0; i < MAX_CUSTOM_SOCKETS + 4; i += 1) {
+      capped = addCustomSocket(capped, { x: 1.5 + (i % 5) * 1.5, y: 1.5 + Math.floor(i / 5) * 1.5 });
+    }
+    expect(capped.customSockets).toHaveLength(MAX_CUSTOM_SOCKETS);
+
+    // Rejects invalid dm on non-custom presets and colliding socket IDs.
+    const encodeJson = (value: unknown) => `#s=${Buffer.from(JSON.stringify(value), 'utf8').toString('base64url')}`;
+    const base = { p: 'mivan-2bhk', b: 5, v: '2d', d: 'hybrid', x: 1, y: 1, s: null, m: false, h: 'wireless', w: {} };
+    expect(decodeShareHash(encodeJson({ ...base, dm: [12, 9] }))).toBeNull();
+    expect(decodeShareHash(encodeJson({ ...base, p: CUSTOM_FLAT_ID, dm: [30, 9] }))).toBeNull();
+    expect(decodeShareHash(encodeJson({ ...base, k: [['foyer-ont', 2, 2, 'Dup']] }))).toBeNull();
+  });
+
+  it('replaces custom walls with full undo history', () => {
+    let state = addCustomWall(createStudioState(CUSTOM_FLAT_ID), { x: 2, y: 2 }, { x: 4, y: 2 }, 'brick');
+    state = replaceCustomWalls(state, [
+      { start: { x: 5, y: 1 }, end: { x: 5, y: 6 }, material: 'concrete_rcc' },
+      { start: { x: 1, y: 1 }, end: { x: 1.1, y: 1 }, material: 'concrete_rcc' }, // too short, skipped
+    ]);
+    expect(state.customWalls).toHaveLength(1);
+    expect(state.customWalls[0].material).toBe('concrete_rcc');
+    const undone = undoWall(state);
+    expect(undone.customWalls).toHaveLength(1);
+    expect(undone.customWalls[0].material).toBe('brick');
+  });
+
+  it('extracts interior horizontal and vertical walls from both light brochures and dark blueprints', () => {
+    const W = 120;
+    const H = 100;
+    const makeImg = (bg: number, fg: number) => {
+      const buf = new Uint8ClampedArray(W * H * 4);
+      for (let i = 0; i < W * H; i += 1) {
+        buf[i * 4] = bg; buf[i * 4 + 1] = bg; buf[i * 4 + 2] = bg; buf[i * 4 + 3] = 255;
+      }
+      const fillRect = (x0: number, y0: number, x1: number, y1: number) => {
+        for (let y = y0; y <= y1; y += 1) {
+          for (let x = x0; x <= x1; x += 1) {
+            const p = (y * W + x) * 4;
+            buf[p] = fg; buf[p + 1] = fg; buf[p + 2] = fg;
+          }
+        }
+      };
+      // Outer border (should be stripped as perimeter duplicate).
+      fillRect(0, 0, W - 1, 2);
+      fillRect(0, H - 3, W - 1, H - 1);
+      fillRect(0, 0, 2, H - 1);
+      fillRect(W - 3, 0, W - 1, H - 1);
+      // Interior vertical & horizontal partitions.
+      fillRect(58, 12, 60, 88);
+      fillRect(10, 49, 108, 51);
+      // Tiny text-like speckle (must be ignored).
+      fillRect(20, 20, 22, 22);
+      return buf;
+    };
+
+    const lightWalls = extractWallsFromRgba(makeImg(250, 20), W, H, 10, 8, { material: 'brick' });
+    expect(lightWalls.length).toBeGreaterThanOrEqual(2);
+    expect(lightWalls.every((w) => w.material === 'brick')).toBe(true);
+    const hasVert = lightWalls.some((w) => Math.abs(w.start.x - w.end.x) < 0.1 && Math.abs(w.start.x - 5) < 0.5);
+    const hasHoriz = lightWalls.some((w) => Math.abs(w.start.y - w.end.y) < 0.1 && Math.abs(w.start.y - 4) < 0.5);
+    expect(hasVert).toBe(true);
+    expect(hasHoriz).toBe(true);
+
+    const darkWalls = extractWallsFromRgba(makeImg(18, 235), W, H, 10, 8);
+    expect(darkWalls.length).toBeGreaterThanOrEqual(2);
+
+    // Uniform blank image returns [].
+    const blank = new Uint8ClampedArray(W * H * 4).fill(255);
+    expect(extractWallsFromRgba(blank, W, H, 10, 8)).toEqual([]);
+
+    // Gray lines (luma === otsu threshold) must still be detected.
+    const grayWalls = extractWallsFromRgba(makeImg(250, 100), W, H, 10, 8);
+    expect(grayWalls.length).toBeGreaterThanOrEqual(2);
+
+    // Thin 3px bright strokes on a high-res dark blueprint must survive downsampling.
+    const bw = 720;
+    const bh = 600;
+    const bp = new Uint8ClampedArray(bw * bh * 4);
+    for (let i = 0; i < bw * bh; i += 1) {
+      bp[i * 4] = 18; bp[i * 4 + 1] = 18; bp[i * 4 + 2] = 18; bp[i * 4 + 3] = 255;
+    }
+    const bpRect = (x0: number, y0: number, x1: number, y1: number) => {
+      for (let y = y0; y <= y1; y += 1) {
+        for (let x = x0; x <= x1; x += 1) {
+          const p = (y * bw + x) * 4;
+          bp[p] = 235; bp[p + 1] = 235; bp[p + 2] = 235;
+        }
+      }
+    };
+    bpRect(360, 60, 362, 540);
+    bpRect(60, 300, 660, 302);
+    expect(extractWallsFromRgba(bp, bw, bh, 12, 10).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('clips walls and deduplicates sockets/clears calibration on Custom Flat shrink, and rejects non-canonical socket IDs', () => {
+    let state = createStudioState(CUSTOM_FLAT_ID);
+    state = addCustomWall(state, { x: 8, y: 1 }, { x: 8, y: 6 }, 'brick');
+    state = addCustomWall(state, { x: 9, y: 1 }, { x: 9, y: 6 }, 'brick');
+    state = addCustomSocket(state, { x: 8, y: 2 });
+    state = addCustomSocket(state, { x: 9, y: 2 });
+    state = setCalibration(state, 'ne', '-70');
+    state = setCustomDimensions(state, 6, 8);
+    expect(state.customWalls).toHaveLength(0);
+    expect(state.customSockets).toHaveLength(0);
+    expect(state.calibrationByRoom).toEqual({});
+    expect(state.calibrationByBand).toEqual({});
+
+    // Non-canonical and overflowing socket IDs are rejected by decodeShareHash.
+    const encodeJson = (value: unknown) => `#s=${Buffer.from(JSON.stringify(value), 'utf8').toString('base64url')}`;
+    const base = { p: CUSTOM_FLAT_ID, b: 5, v: '2d', d: 'hybrid', x: 1, y: 1, s: null, m: false, h: 'wireless', w: {} };
+    expect(decodeShareHash(encodeJson({ ...base, k: [['desk', 4, 3, 'Desk']] }))).toBeNull();
+    expect(decodeShareHash(encodeJson({ ...base, k: [['socket-9007199254740992', 4, 3, 'Huge']] }))).toBeNull();
   });
 });

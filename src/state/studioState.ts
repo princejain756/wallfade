@@ -1,7 +1,10 @@
 import { getMaterialMeta } from '../core/materials';
 import { optimizeDualMeshPair, optimizeSingleRouter } from '../core/optimizer';
 import type { CoverageMetrics, RoomMetric } from '../core/optimizer';
-import { getPreset } from '../core/presets';
+import {
+  CUSTOM_FLAT_ID, CUSTOM_HEIGHT_MAX, CUSTOM_HEIGHT_MIN, CUSTOM_WIDTH_MAX, CUSTOM_WIDTH_MIN,
+  buildCustomFlat, getPreset,
+} from '../core/presets';
 import { evaluateCoverageGrid, rssiToMbps, traceRayBudget } from '../core/rfEngine';
 import type {
   BackhaulLink, BackhaulStatus, CoverageGrid, Floorplan, FreqBandGhz, Point2D, PowerSocket,
@@ -9,11 +12,12 @@ import type {
 } from '../core/types';
 
 export const MAX_CUSTOM_WALLS = 64;
+export const MAX_CUSTOM_SOCKETS = 12;
 export const MIN_CUSTOM_WALL_LENGTH_M = 0.25;
 export const MIN_NODE_SEPARATION_M = 0.15;
 
 export type DisplayMode = 'hybrid' | 'heatmap' | 'waves';
-export type ToolMode = 'drag' | 'paint';
+export type ToolMode = 'drag' | 'paint' | 'socket';
 export type OptimizerMode = 'single' | 'mesh';
 export type BackhaulMode = 'wireless' | 'wired';
 
@@ -21,6 +25,7 @@ export const PRESET_OPTIONS: ReadonlyArray<{ id: string; label: string }> = [
   { id: 'mivan-2bhk', label: 'Mivan 2BHK' },
   { id: 'concrete-3bhk', label: '3BHK Trap' },
   { id: 'open-loft', label: 'Open Loft' },
+  { id: CUSTOM_FLAT_ID, label: 'Custom Flat' },
 ];
 
 export const BAND_OPTIONS: ReadonlyArray<{ value: FreqBandGhz; label: string }> = [
@@ -76,6 +81,10 @@ export interface StudioState {
   customWalls: WallSegment[];
   wallHistory: WallHistoryEntry[];
   customWallSeq: number;
+  customWidthM: number;
+  customHeightM: number;
+  customSockets: PowerSocket[];
+  customSocketSeq: number;
   toolMode: ToolMode;
   paintMaterial: WallMaterial;
   selectedRoomId: string | null;
@@ -152,6 +161,10 @@ export function createStudioState(presetId = 'mivan-2bhk'): StudioState {
     customWalls: [],
     wallHistory: [],
     customWallSeq: 1,
+    customWidthM: presetId === CUSTOM_FLAT_ID ? preset.widthM : 10,
+    customHeightM: presetId === CUSTOM_FLAT_ID ? preset.heightM : 8,
+    customSockets: [],
+    customSocketSeq: 1,
     toolMode: 'drag',
     paintMaterial: 'concrete_rcc',
     selectedRoomId: null,
@@ -163,13 +176,19 @@ export function createStudioState(presetId = 'mivan-2bhk'): StudioState {
 }
 
 export function buildFloorplan(state: StudioState): Floorplan {
-  const preset = getPreset(state.presetId);
+  const preset = state.presetId === CUSTOM_FLAT_ID
+    ? buildCustomFlat(state.customWidthM, state.customHeightM)
+    : getPreset(state.presetId);
   const walls: WallSegment[] = preset.walls.map((wall) => {
     const override = state.wallOverrides[wall.id];
     return override && override !== wall.material ? { ...wall, material: override } : wall;
   });
   if (state.customWalls.length > 0) walls.push(...state.customWalls.map((wall) => ({ ...wall })));
-  return { ...preset, walls };
+  const sockets: PowerSocket[] = [
+    ...preset.sockets,
+    ...state.customSockets.map((socket) => ({ ...socket, position: { ...socket.position } })),
+  ];
+  return { ...preset, walls, sockets };
 }
 
 export function buildNodes(state: StudioState): RouterNode[] {
@@ -503,6 +522,156 @@ export function addCustomWall(state: StudioState, start: Point2D, end: Point2D, 
   };
   const next = withWallEdit(state, state.wallOverrides, [...state.customWalls, wall]);
   return { ...next, customWallSeq: state.customWallSeq + 1 };
+}
+
+export function replaceCustomWalls(
+  state: StudioState,
+  segments: ReadonlyArray<{ start: Point2D; end: Point2D; material: WallMaterial }>,
+): StudioState {
+  const floorplan = buildFloorplan(state);
+  let seq = state.customWallSeq;
+  const customWalls: WallSegment[] = [];
+  for (const seg of segments) {
+    if (customWalls.length >= MAX_CUSTOM_WALLS) break;
+    if (![seg.start.x, seg.start.y, seg.end.x, seg.end.y].every(Number.isFinite)) continue;
+    const a = snapToPlan(seg.start, floorplan);
+    const b = snapToPlan(seg.end, floorplan);
+    if (!(Math.hypot(b.x - a.x, b.y - a.y) >= MIN_CUSTOM_WALL_LENGTH_M)) continue;
+    customWalls.push({
+      id: `custom-${seq}`,
+      start: { x: a.x, y: a.y },
+      end: { x: b.x, y: b.y },
+      material: seg.material,
+    });
+    seq += 1;
+  }
+  const next = withWallEdit(state, state.wallOverrides, customWalls);
+  return { ...next, customWallSeq: seq };
+}
+
+function clipSegmentToRect(
+  start: Point2D,
+  end: Point2D,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): [Point2D, Point2D] | null {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  let t0 = 0;
+  let t1 = 1;
+  const checks: ReadonlyArray<[number, number]> = [
+    [-dx, start.x - minX],
+    [dx, maxX - start.x],
+    [-dy, start.y - minY],
+    [dy, maxY - start.y],
+  ];
+  for (const [p, q] of checks) {
+    if (Math.abs(p) < 1e-12) {
+      if (q < 0) return null;
+      continue;
+    }
+    const r = q / p;
+    if (p < 0) {
+      if (r > t1) return null;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return null;
+      if (r < t1) t1 = r;
+    }
+  }
+  return [
+    { x: start.x + t0 * dx, y: start.y + t0 * dy },
+    { x: start.x + t1 * dx, y: start.y + t1 * dy },
+  ];
+}
+
+export function setCustomDimensions(state: StudioState, widthM: number, heightM: number): StudioState {
+  if (state.presetId !== CUSTOM_FLAT_ID) return state;
+  if (!Number.isFinite(widthM) || !Number.isFinite(heightM)) return state;
+  const w = Math.round(clamp(widthM, CUSTOM_WIDTH_MIN, CUSTOM_WIDTH_MAX) * 2) / 2;
+  const h = Math.round(clamp(heightM, CUSTOM_HEIGHT_MIN, CUSTOM_HEIGHT_MAX) * 2) / 2;
+  if (Math.abs(w - state.customWidthM) < 1e-6 && Math.abs(h - state.customHeightM) < 1e-6) return state;
+  const nextBase = buildCustomFlat(w, h);
+  const primary = clampToPlan(state.primary, nextBase);
+  let satellite = state.satellite ? clampToPlan(state.satellite, nextBase) : null;
+  if (satellite && Math.hypot(satellite.x - primary.x, satellite.y - primary.y) < MIN_NODE_SEPARATION_M) {
+    const alt = nextBase.sockets.find((s) => Math.hypot(s.position.x - primary.x, s.position.y - primary.y) >= MIN_NODE_SEPARATION_M);
+    satellite = alt ? { ...alt.position } : null;
+  }
+  const inset = 0.05;
+  const customWalls: WallSegment[] = [];
+  for (const wall of state.customWalls) {
+    const clipped = clipSegmentToRect(wall.start, wall.end, inset, inset, w - inset, h - inset);
+    if (!clipped) continue;
+    const a = snapToPlan(clipped[0], nextBase);
+    const b = snapToPlan(clipped[1], nextBase);
+    if (Math.hypot(b.x - a.x, b.y - a.y) < MIN_CUSTOM_WALL_LENGTH_M) continue;
+    customWalls.push({ ...wall, start: a, end: b });
+  }
+  const acceptedPositions: Point2D[] = nextBase.sockets.map((socket) => socket.position);
+  const customSockets: PowerSocket[] = [];
+  for (const socket of state.customSockets) {
+    if (socket.position.x < inset || socket.position.x > w - inset || socket.position.y < inset || socket.position.y > h - inset) {
+      continue;
+    }
+    const pos = snapToPlan(socket.position, nextBase);
+    if (acceptedPositions.some((existing) => Math.hypot(existing.x - pos.x, existing.y - pos.y) < 0.25)) {
+      continue;
+    }
+    acceptedPositions.push(pos);
+    customSockets.push({ ...socket, position: pos });
+  }
+  return {
+    ...state,
+    customWidthM: w,
+    customHeightM: h,
+    primary,
+    satellite,
+    meshEnabled: state.meshEnabled && satellite !== null,
+    customWalls,
+    customSockets,
+    wallHistory: [],
+    calibrationByRoom: {},
+    calibrationByBand: {},
+    optimizer: null,
+    comparingBefore: false,
+  };
+}
+
+export function addCustomSocket(state: StudioState, position: Point2D): StudioState {
+  if (!Number.isFinite(position.x) || !Number.isFinite(position.y)) return state;
+  if (state.customSockets.length >= MAX_CUSTOM_SOCKETS) return state;
+  const floorplan = buildFloorplan(state);
+  const snapped = snapToPlan(position, floorplan);
+  if (floorplan.sockets.some((socket) => Math.hypot(socket.position.x - snapped.x, socket.position.y - snapped.y) < 0.25)) {
+    return state;
+  }
+  const socket: PowerSocket = {
+    id: `socket-${state.customSocketSeq}`,
+    label: `Custom Socket ${state.customSocketSeq}`,
+    position: snapped,
+  };
+  return {
+    ...state,
+    customSockets: [...state.customSockets, socket],
+    customSocketSeq: state.customSocketSeq + 1,
+    optimizer: null,
+    comparingBefore: false,
+  };
+}
+
+export function removeCustomSocket(state: StudioState, socketId: string): StudioState {
+  if (!socketId.startsWith('socket-')) return state;
+  const next = state.customSockets.filter((socket) => socket.id !== socketId);
+  if (next.length === state.customSockets.length) return state;
+  return {
+    ...state,
+    customSockets: next,
+    optimizer: null,
+    comparingBefore: false,
+  };
 }
 
 export function undoWall(state: StudioState): StudioState {

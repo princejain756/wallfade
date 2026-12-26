@@ -5,6 +5,16 @@ import type { BackhaulLink, CoverageGrid, Floorplan, Point2D, QualityBand, RayBu
 export type { Point2D, WallSegment, RoomZone, PowerSocket, RouterNode, Floorplan, CoverageGrid, RayBudget } from './types';
 
 const EIRP: Record<FreqBandGhz, number> = { 2.4: 20, 5: 23, 6: 20 };
+
+export function getBandEirpDbm(freqGhz: FreqBandGhz): number {
+  validateBand(freqGhz);
+  return EIRP[freqGhz];
+}
+
+export function getBandChannelWidthMhz(freqGhz: FreqBandGhz): number {
+  validateBand(freqGhz);
+  return freqGhz === 2.4 ? 20 : 80;
+}
 const EPS = 1e-9;
 const distance = (a: Point2D, b: Point2D): number => Math.hypot(b.x - a.x, b.y - a.y);
 const cross = (ax: number, ay: number, bx: number, by: number): number => ax * by - ay * bx;
@@ -70,7 +80,7 @@ export function rssiToQuality(rssiDbm: number): QualityBand {
 // one penetration (zero-width walls cannot express grazing path thickness).
 // Contiguous collinear pieces meeting at one crossing count once, using the
 // stronger loss; distinct non-collinear/layered crossings remain additive.
-function intersection(a: Point2D, b: Point2D, wall: WallSegment): { t: number; point: Point2D } | undefined {
+function intersection(a: Point2D, b: Point2D, wall: WallSegment): { t: number; point: Point2D; collinearRange?: [number, number] } | undefined {
   const dx = b.x - a.x, dy = b.y - a.y;
   const wx = wall.end.x - wall.start.x, wy = wall.end.y - wall.start.y;
   const qx = wall.start.x - a.x, qy = wall.start.y - a.y;
@@ -78,6 +88,7 @@ function intersection(a: Point2D, b: Point2D, wall: WallSegment): { t: number; p
   if (length <= EPS) return undefined;
   const det = cross(dx, dy, wx, wy);
   let t: number;
+  let collinearRange: [number, number] | undefined;
   if (Math.abs(det) <= EPS * length * Math.hypot(wx, wy)) {
     if (Math.abs(cross(qx, qy, dx, dy)) > EPS * length) return undefined;
     const length2 = dx * dx + dy * dy;
@@ -86,12 +97,13 @@ function intersection(a: Point2D, b: Point2D, wall: WallSegment): { t: number; p
     const lo = Math.max(0, Math.min(u, v)), hi = Math.min(1, Math.max(u, v));
     if ((hi - lo) * length <= EPS) return undefined;
     t = (lo + hi) / 2;
+    collinearRange = [lo, hi];
   } else {
     t = cross(qx, qy, wx, wy) / det;
     const u = cross(qx, qy, dx, dy) / det;
     if (t * length <= EPS || (1 - t) * length <= EPS || u < -EPS || u > 1 + EPS) return undefined;
   }
-  return { t, point: { x: a.x + t * dx, y: a.y + t * dy } };
+  return { t, point: { x: a.x + t * dx, y: a.y + t * dy }, ...(collinearRange ? { collinearRange } : {}) };
 }
 
 function isEndpoint(point: Point2D, wall: WallSegment): boolean {
@@ -100,12 +112,19 @@ function isEndpoint(point: Point2D, wall: WallSegment): boolean {
 
 function wallHits(a: Point2D, b: Point2D, walls: WallSegment[], band: FreqBandGhz): WallHit[] {
   const hits: { t: number; wall: WallSegment; hit: WallHit }[] = [];
+  const collinear: { lo: number; hi: number; t: number; wall: WallSegment; hit: WallHit }[] = [];
+  const rayLen = distance(a, b);
   for (const wall of walls) {
     if (wall.material === 'open_doorway') continue;
     const crossing = intersection(a, b, wall);
     if (!crossing) continue;
     const hit: WallHit = { wallId: wall.id, material: wall.material, point: crossing.point,
       lossDb: getWallLossDb(wall.material, band, wall.thicknessCm) };
+    if (crossing.collinearRange) {
+      const [lo, hi] = crossing.collinearRange;
+      collinear.push({ lo, hi, t: crossing.t, wall, hit });
+      continue;
+    }
     const shared = hits.find(previous => distance(previous.hit.point, hit.point) <= EPS
       && isEndpoint(hit.point, wall) && isEndpoint(hit.point, previous.wall)
       && Math.abs(cross(wall.end.x - wall.start.x, wall.end.y - wall.start.y,
@@ -113,6 +132,30 @@ function wallHits(a: Point2D, b: Point2D, walls: WallSegment[], band: FreqBandGh
           <= EPS * distance(wall.start, wall.end) * distance(previous.wall.start, previous.wall.end));
     if (!shared) hits.push({ t: crossing.t, wall, hit });
     else if (hit.lossDb > shared.hit.lossDb) { shared.hit = hit; shared.wall = wall; }
+  }
+  if (collinear.length > 0) {
+    const tEps = rayLen > EPS ? EPS / rayLen : 0;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    collinear.sort((x, y) => x.lo - y.lo);
+    let cur = { ...collinear[0] };
+    for (let i = 1; i < collinear.length; i += 1) {
+      const next = collinear[i];
+      if (next.lo <= cur.hi + tEps) {
+        cur.hi = Math.max(cur.hi, next.hi);
+        cur.t = (cur.lo + cur.hi) / 2;
+        if (next.hit.lossDb > cur.hit.lossDb) {
+          cur.hit = { ...next.hit, point: { x: a.x + cur.t * dx, y: a.y + cur.t * dy } };
+          cur.wall = next.wall;
+        } else {
+          cur.hit = { ...cur.hit, point: { x: a.x + cur.t * dx, y: a.y + cur.t * dy } };
+        }
+      } else {
+        hits.push({ t: cur.t, wall: cur.wall, hit: cur.hit });
+        cur = { ...next };
+      }
+    }
+    hits.push({ t: cur.t, wall: cur.wall, hit: cur.hit });
   }
   return hits.sort((aHit, bHit) => aHit.t - bHit.t).map(entry => entry.hit);
 }
@@ -213,11 +256,11 @@ function fastWallLoss(
   const length2 = dx * dx + dy * dy;
   let total = 0;
   let sharedCount = 0;
-  const hitT: number[] = [];
   const hitX: number[] = [];
   const hitY: number[] = [];
   const hitW: PrecomputedWall[] = [];
   const hitLoss: number[] = [];
+  let collinear: Array<{ lo: number; hi: number; lossDb: number }> | null = null;
   for (let i = 0; i < solidWalls.length; i += 1) {
     const sw = solidWalls[i];
     const qx = sw.x1 - ax;
@@ -231,7 +274,9 @@ function fastWallLoss(
       const lo = Math.max(0, Math.min(u, v));
       const hi = Math.min(1, Math.max(u, v));
       if ((hi - lo) * length <= EPS) continue;
-      t = (lo + hi) / 2;
+      if (collinear === null) collinear = [];
+      collinear.push({ lo, hi, lossDb: sw.lossDb });
+      continue;
     } else {
       t = (qx * sw.wy - qy * sw.wx) / det;
       const u = (qx * dy - qy * dx) / det;
@@ -244,12 +289,16 @@ function fastWallLoss(
     if (atEnd) {
       for (let j = 0; j < sharedCount; j += 1) {
         const pw = hitW[j];
-        if (Math.hypot(hitX[j] - hx, hitY[j] - hy) <= EPS
+        const prevAtEnd = Math.hypot(hx - pw.x1, hy - pw.y1) <= EPS || Math.hypot(hx - pw.x2, hy - pw.y2) <= EPS;
+        if (prevAtEnd
+          && Math.hypot(hitX[j] - hx, hitY[j] - hy) <= EPS
           && Math.abs(sw.wx * pw.wy - sw.wy * pw.wx) <= EPS * sw.wLen * pw.wLen) {
           if (sw.lossDb > hitLoss[j]) {
             total += sw.lossDb - hitLoss[j];
             hitLoss[j] = sw.lossDb;
             hitW[j] = sw;
+            hitX[j] = hx;
+            hitY[j] = hy;
           }
           merged = true;
           break;
@@ -259,7 +308,6 @@ function fastWallLoss(
     if (!merged) {
       total += sw.lossDb;
       if (atEnd) {
-        hitT[sharedCount] = t;
         hitX[sharedCount] = hx;
         hitY[sharedCount] = hy;
         hitW[sharedCount] = sw;
@@ -268,7 +316,24 @@ function fastWallLoss(
       }
     }
   }
-  void hitT;
+  if (collinear !== null) {
+    const tEps = EPS / length;
+    collinear.sort((x, y) => x.lo - y.lo);
+    let curHi = collinear[0].hi;
+    let curLoss = collinear[0].lossDb;
+    for (let i = 1; i < collinear.length; i += 1) {
+      const next = collinear[i];
+      if (next.lo <= curHi + tEps) {
+        if (next.hi > curHi) curHi = next.hi;
+        if (next.lossDb > curLoss) curLoss = next.lossDb;
+      } else {
+        total += curLoss;
+        curHi = next.hi;
+        curLoss = next.lossDb;
+      }
+    }
+    total += curLoss;
+  }
   return total;
 }
 

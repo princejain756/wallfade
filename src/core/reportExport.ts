@@ -1,6 +1,6 @@
 import { getMaterialMeta } from './materials';
 import type { CoverageMetrics } from './optimizer';
-import { rssiToQuality } from './rfEngine';
+import { getBandChannelWidthMhz, getBandEirpDbm, rssiToQuality } from './rfEngine';
 import type { BackhaulStatus, Floorplan, FreqBandGhz, Point2D, WallMaterial } from './types';
 
 export type ReportBackhaulMode = 'wireless' | 'wired';
@@ -36,6 +36,8 @@ export interface RfReportInput {
   calibrationByRoom: Record<string, string>;
   optimizer: RfReportOptimizer | null;
   comparingBefore?: boolean;
+  wallOverrideCount?: number;
+  customWallCount?: number;
   generatedAt?: Date;
 }
 
@@ -49,12 +51,15 @@ const QUALITY_LABELS: Record<string, string> = {
 
 function formatDbm(value: number, digits = 1): string {
   if (!Number.isFinite(value)) return 'n/a';
+  const eps = 0.5 * 10 ** -digits;
+  if (Math.abs(value) < eps) return (0).toFixed(digits);
   return `${value < 0 ? '\u2212' : '+'}${Math.abs(value).toFixed(digits)}`;
 }
 
 function formatSigned(value: number, digits = 1): string {
   if (!Number.isFinite(value)) return 'n/a';
-  if (Math.abs(value) < 0.05) return `0.${'0'.repeat(digits)}`;
+  const eps = 0.5 * 10 ** -digits;
+  if (Math.abs(value) < eps) return (0).toFixed(digits);
   return `${value > 0 ? '+' : '\u2212'}${Math.abs(value).toFixed(digits)}`;
 }
 
@@ -74,7 +79,7 @@ export function reportFileName(presetId: string, band: FreqBandGhz): string {
 export function buildRfReportMarkdown(input: RfReportInput): string {
   const {
     floorplan, band, primary, satellite, meshEnabled, backhaulMode, metrics, backhaul,
-    calibrationByRoom, optimizer, comparingBefore = false,
+    calibrationByRoom, optimizer, comparingBefore = false, wallOverrideCount = 0, customWallCount = 0,
   } = input;
   const presetId = floorplan.id;
   const generatedAt = input.generatedAt ?? new Date();
@@ -86,6 +91,10 @@ export function buildRfReportMarkdown(input: RfReportInput): string {
   lines.push(`- Apartment preset: **${floorplan.name}** (\`${presetId}\`)`);
   lines.push(`- Dimensions: ${floorplan.widthM} m \u00d7 ${floorplan.heightM} m`);
   lines.push(`- Band: ${band} GHz`);
+  lines.push(`- Radio model: Wi-Fi 6, ${band} GHz, ${getBandChannelWidthMhz(band)} MHz, 2\u00d72, +${getBandEirpDbm(band)} dBm EIRP`);
+  if (wallOverrideCount > 0 || customWallCount > 0) {
+    lines.push(`- Wall edits: ${wallOverrideCount} overridden, ${customWallCount} custom`);
+  }
   lines.push('');
 
   lines.push('## Apartment');
@@ -106,6 +115,8 @@ export function buildRfReportMarkdown(input: RfReportInput): string {
   if (meshEnabled && satellite) {
     lines.push(`- Node 2 (mesh): x ${satellite.x.toFixed(2)} m, y ${satellite.y.toFixed(2)} m`);
     lines.push(`- Backhaul mode: ${backhaulMode === 'wired' ? 'Cat6 wired' : 'wireless'}`);
+  } else if (meshEnabled) {
+    lines.push('- Node 2 (mesh): enabled, no second powered socket available');
   } else {
     lines.push('- Node 2 (mesh): not enabled');
   }
@@ -116,12 +127,12 @@ export function buildRfReportMarkdown(input: RfReportInput): string {
   if (optimizer) {
     lines.push('### Before vs After');
     lines.push('');
-    lines.push('| Room | Before (dBm) | After (dBm) | Delta (dB) | Est. Mbps | Band |');
-    lines.push('| --- | ---: | ---: | ---: | ---: | --- |');
+    lines.push('| Room | Before (dBm) | Before (Mbps) | After (dBm) | Delta (dB) | After (Mbps) | After Band |');
+    lines.push('| --- | ---: | ---: | ---: | ---: | ---: | --- |');
     for (const after of optimizer.after.rooms) {
       const before = optimizer.before.rooms.find((room) => room.roomId === after.roomId);
       const delta = before ? after.rssiDbm - before.rssiDbm : NaN;
-      lines.push(`| ${after.name} | ${before ? formatDbm(before.rssiDbm) : 'n/a'} | ${formatDbm(after.rssiDbm)} | ${formatSigned(delta)} | ${Math.round(after.mbps)} | ${QUALITY_LABELS[rssiToQuality(after.rssiDbm)]} |`);
+      lines.push(`| ${after.name} | ${before ? formatDbm(before.rssiDbm) : 'n/a'} | ${before ? Math.round(before.mbps) : 'n/a'} | ${formatDbm(after.rssiDbm)} | ${formatSigned(delta)} | ${Math.round(after.mbps)} | ${QUALITY_LABELS[rssiToQuality(after.rssiDbm)]} |`);
     }
     lines.push('');
     lines.push(`- Optimizer mode: ${optimizer.mode === 'mesh' ? '2-Node Mesh' : 'Single Router'}`);
@@ -142,13 +153,21 @@ export function buildRfReportMarkdown(input: RfReportInput): string {
 
   lines.push('## Mesh Backhaul');
   lines.push('');
+  if (comparingBefore && optimizer) {
+    lines.push('- Scope: Active **Before placement** (Compare Before toggle is active; optimizer recommendation above reflects the optimized placement).');
+  }
   if (meshEnabled && backhaul) {
+    const effectiveMode = backhaul.mode;
     lines.push(`- Status: **${backhaul.status}**`);
-    lines.push(`- Mode: ${backhaulMode === 'wired' ? 'Cat6 wired (1 Gbps assumption)' : 'Wireless'}`);
+    lines.push(`- Mode: ${effectiveMode === 'wired' ? 'Cat6 wired (1 Gbps assumption)' : 'Wireless'}`);
     lines.push(`- Wireless link reading: ${formatDbm(backhaul.rssiDbm)} dBm over ${backhaul.distanceM.toFixed(1)} m`);
-    lines.push(`- Node 2 capacity cap: ${Math.round(backhaul.capacityMbps)} Mbps (link ${Math.round(backhaul.linkMbps)} Mbps${backhaul.hitsRcc ? ', crosses RCC concrete' : ''})`);
+    lines.push(
+      effectiveMode === 'wired'
+        ? `- Node 2 capacity cap: ${Math.round(backhaul.capacityMbps)} Mbps (diagnostic wireless RF link ${Math.round(backhaul.linkMbps)} Mbps${backhaul.hitsRcc ? ', crosses RCC concrete' : ''})`
+        : `- Node 2 capacity cap: ${Math.round(backhaul.capacityMbps)} Mbps (link ${Math.round(backhaul.linkMbps)} Mbps${backhaul.hitsRcc ? ', crosses RCC concrete' : ''})`,
+    );
     lines.push(`- Recommendation: ${
-      backhaulMode === 'wired'
+      effectiveMode === 'wired'
         ? 'Cat6 wired backhaul keeps Node 2 uncapped at 1 Gbps.'
         : backhaul.status === 'choked'
           ? 'Wireless backhaul is choked. Run Cat6 to Node 2 or move Node 2 to a hallway socket with line of sight to Node 1.'
@@ -156,6 +175,8 @@ export function buildRfReportMarkdown(input: RfReportInput): string {
             ? 'Wireless backhaul is degraded. Cat6 removes the Node 2 goodput cap.'
             : 'Wireless backhaul is healthy; keep Node 2 where clients can hear it.'
     }`);
+  } else if (meshEnabled) {
+    lines.push('- 2-Node Mesh enabled; no second powered socket is active on this plan.');
   } else {
     lines.push('- Single-router configuration; no mesh backhaul link active.');
     if (metrics.minRoomRssiDbm < -80) {
@@ -178,6 +199,10 @@ export function buildRfReportMarkdown(input: RfReportInput): string {
 
   lines.push('## Phone Calibration Residuals');
   lines.push('');
+  if (comparingBefore && optimizer) {
+    lines.push('Predictions below reflect the active **Before placement** (Compare Before toggle is active).');
+    lines.push('');
+  }
   const residualRows: string[] = [];
   for (const room of metrics.rooms) {
     const measured = parseMeasuredDbm(calibrationByRoom[room.roomId]);
@@ -196,8 +221,8 @@ export function buildRfReportMarkdown(input: RfReportInput): string {
 
   lines.push('## Method & Scope');
   lines.push('');
-  lines.push('- dBm and Mbps come from deterministic ITU-R P.2040-3 multi-wall ray-casting with FSPL and one-bend open-doorway diffraction, constrained to powered wall sockets.');
-  lines.push('- Animated waves are an illustrative scalar FDTD visual (256\u00d7200, CFL-locked) and are not a GHz-resolved electromagnetic simulation.');
+  lines.push('- dBm and Mbps come from deterministic multi-wall ray-casting with Friis FSPL, thickness-scaled calibrated synthetic wall losses, and one-bend open-doorway diffraction. Optimizer recommendations are constrained to powered wall sockets.');
+  lines.push('- Animated waves are an illustrative scalar FDTD visual (256\u00d7200, CFL-locked) driven by the ITU-R P.2040-3 dielectric constants above; it is not a GHz-resolved electromagnetic simulation.');
   lines.push('- Calibrated apartment losses are synthetic estimates, not a site survey. Every calculation runs locally in the browser with no uploads.');
   lines.push('');
   return lines.join('\n');

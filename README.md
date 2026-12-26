@@ -33,9 +33,9 @@ Flip to `2D Studio` to drag routers freely, repaint individual walls (concrete R
 
 ## Physics and honest limits
 
-Reported dBm and Mbps numbers come strictly from a deterministic ray-casting engine: Friis free-space path loss, wall-thickness-scaled attenuation using ITU-R P.2040-3 material constants, a one-bend knife-edge approximation through open doorways, and a Wi-Fi 6 throughput curve. Wireless mesh goodput is capped by the weaker parent backhaul link.
+Reported dBm and Mbps numbers come strictly from a deterministic ray-casting engine: Friis free-space path loss, thickness-scaled calibrated synthetic wall losses, a one-bend knife-edge approximation through open doorways, and a Wi-Fi 6 throughput curve. Wireless mesh goodput is capped by the weaker parent backhaul link.
 
-The animated wave rings come from a 256x200 CFL-locked 2D scalar FDTD solver running in TypeScript `Float32Array` buffers. It is a visual aid to make diffraction and reflection intuitive, not a wavelength-resolved GHz electromagnetic solver, and it never feeds the reported dBm values. Apartment losses are synthetic defaults for planning, not a certified RF site survey.
+The animated wave rings come from a 256x200 CFL-locked 2D scalar FDTD solver running in TypeScript `Float32Array` buffers using ITU-R P.2040-3 dielectric constants for wave slowness and damping. It is a visual aid to make diffraction and reflection intuitive, not a wavelength-resolved GHz electromagnetic solver, and it never feeds the reported dBm values. Apartment losses are synthetic defaults for planning, not a certified RF site survey.
 
 ## Built with Kepler
 
@@ -46,11 +46,11 @@ Wallfade was built during **First Orbit: Build using Kepler** (AiChargeLabs) usi
 | Run 1 & 2 | `apex_20261221_010305_097e97` (deep, `912s`), `apex_20261221_012305_add557` (moderate, `146s`) | Core ITU-R P.2040-3 RF engine, FDTD wave solver, apartment presets, minimax optimizer (merged in `28c4ede`, `+5,008` lines) | Aborted at P3 |
 | Run 3 | `apex_20261221_015907_a85bfd` (moderate, `opencode/deepseek-v4.1-flash-free`, `364s`) | Interactive 2D drafting studio, wave canvas, optimizer rail, physics console (`1b03abc`, `+3,104` lines) | `loss: 0.0` |
 | Run 4 | `apex_20261221_020907_d791d0` (moderate, `opencode/deepseek-v4.1-flash-free`, `732s`) | Three.js 3D cutaway view, bilinear wave rendering, URL hash sharing, Markdown RF report export, 102 Vitest tests (`88a04da`, `+1,709` lines), plus `kepler-start.cmd` and `kepler-start.command` | `loss: 0.05` |
-| Post-run polish | `e661dec` (`+870 / -233` lines) | 6 local Draco-compressed Meshy AI Pro (`meshy-6-lite`) PBR 3D models (`585 KB` total), soft shadows, warm oak plank floor textures, refined translucent RF overlays, and 103 total passing tests | Done |
+| Post-run polish | `e661dec` (`+870 / -233` lines) | 6 local Draco-compressed Meshy AI Pro (`meshy-6-lite`) PBR 3D models (`585 KB` total), soft shadows, warm oak plank floor textures, refined translucent RF overlays, and 116 total passing tests | Done |
 
-The core RF engine, 2D studio, 3D cutaway, and 102 tests were built in 4 KeplerCrew runs, followed by one transparent post-run 3D furniture, shadow, and material polish pass.
+The core RF engine, 2D studio, 3D cutaway, and 102 tests were built in 4 KeplerCrew runs, followed by transparent post-run 3D furniture, shadow, material, UI, and audit-hardening passes.
 
-- 103 passing Vitest tests across 6 suites (`rf`, `fdtd`, `optimizer`, `physics`, `studio`, `run4`), including a 7-check live in-app self-test.
+- 116 passing Vitest tests across 6 suites (`rf`, `fdtd`, `optimizer`, `physics`, `studio`, `run4`), including a 7-check live in-app self-test.
 - 0 external network requests at runtime; bundled Inter and JetBrains Mono fonts plus local Draco-compressed Meshy PBR 3D furniture and Wi-Fi 6E router assets.
 - Shareable `#s=` URL hashes and 1-click Markdown RF report export.
 

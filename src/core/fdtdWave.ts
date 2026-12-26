@@ -68,18 +68,25 @@ export class FdtdWaveEngine {
     this.slowness = new Float32Array(size).fill(1);
     this.damping = new Float32Array(size).fill(1);
 
-    // Openings are applied last so an overlay cuts through the full host wall.
-    const solids = floorplan.walls.filter(wall => wall.material !== 'open_doorway');
-    for (const wall of solids) this.rasterize(wall, floorplan, freqGhz, dx, dy);
-    for (const opening of floorplan.walls.filter(wall => wall.material === 'open_doorway')) {
+    // Preset openings clear preset host walls regardless of order. User-drawn
+    // custom solid walls rasterize last so they are not erased by preset openings.
+    const baseSolids = floorplan.walls.filter(wall => !wall.id.startsWith('custom-') && wall.material !== 'open_doorway');
+    const baseOpenings = floorplan.walls.filter(wall => !wall.id.startsWith('custom-') && wall.material === 'open_doorway');
+    const customSolids = floorplan.walls.filter(wall => wall.id.startsWith('custom-') && wall.material !== 'open_doorway');
+    for (const wall of baseSolids) this.rasterize(wall, floorplan, freqGhz, dx, dy);
+    for (const opening of baseOpenings) {
+      if (opening.thicknessCm !== undefined && (!Number.isFinite(opening.thicknessCm) || opening.thicknessCm < 0)) {
+        throw new RangeError('Wall thickness must be non-negative finite centimetres');
+      }
       let thicknessM = (opening.thicknessCm ?? 0) / 100;
-      for (const wall of solids) {
+      for (const wall of baseSolids) {
         if (this.segmentsOverlap(opening, wall)) {
           thicknessM = Math.max(thicknessM, (wall.thicknessCm ?? getMaterialMeta(wall.material).defaultThicknessCm) / 100);
         }
       }
       this.rasterize(opening, floorplan, freqGhz, dx, dy, thicknessM);
     }
+    for (const wall of customSolids) this.rasterize(wall, floorplan, freqGhz, dx, dy);
     for (let y = 0; y < this.height; y += 1) {
       for (let x = 0; x < this.width; x += 1) {
         const edgeDistance = Math.min(x, y, this.width - 1 - x, this.height - 1 - y);

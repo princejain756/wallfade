@@ -19,16 +19,18 @@ import {
 } from './state/urlState';
 
 export default function App() {
-  const [initialShare] = useState(() =>
-    (typeof window !== 'undefined' ? decodeShareHash(window.location.hash) : null));
-  const [state, setState] = useState<StudioState>(() =>
-    (initialShare ? studioStateFromShare(initialShare) : createStudioState('mivan-2bhk')));
-  const [viewMode, setViewMode] = useState<ViewMode>(initialShare?.viewMode ?? '3d');
+  const [initialBoot] = useState(() => {
+    const share = typeof window !== 'undefined' ? decodeShareHash(window.location.hash) : null;
+    const initialState = share ? studioStateFromShare(share) : createStudioState('mivan-2bhk');
+    const initialView: ViewMode = share?.viewMode ?? '3d';
+    const canonicalHash = share ? encodeShareHash(sharePayloadFromState(initialState, initialView)) : null;
+    return { initialState, initialView, canonicalHash };
+  });
+  const [state, setState] = useState<StudioState>(initialBoot.initialState);
+  const [viewMode, setViewMode] = useState<ViewMode>(initialBoot.initialView);
   const [shareStatus, setShareStatus] = useState<'idle' | 'copied' | 'url-only'>('idle');
   const shareTimerRef = useRef<number | null>(null);
-  const lastSharedHashRef = useRef<string | null>(
-    typeof window !== 'undefined' && window.location.hash.startsWith('#s=') ? window.location.hash : null,
-  );
+  const lastSharedHashRef = useRef<string | null>(initialBoot.canonicalHash);
   const [isDark, setIsDark] = useState<boolean>(() =>
     typeof document !== 'undefined' && document.documentElement.classList.contains('dark'));
   const [hoverPoint, setHoverPoint] = useState<Point2D | null>(null);
@@ -121,10 +123,12 @@ export default function App() {
 
   useEffect(() => {
     const onHashChange = () => {
+      if (window.location.hash === lastSharedHashRef.current) return;
       const decoded = decodeShareHash(window.location.hash);
       if (!decoded) return;
-      lastSharedHashRef.current = window.location.hash;
-      setState(studioStateFromShare(decoded));
+      const hydrated = studioStateFromShare(decoded);
+      lastSharedHashRef.current = encodeShareHash(sharePayloadFromState(hydrated, decoded.viewMode));
+      setState(hydrated);
       setViewMode(decoded.viewMode);
       setHoverPoint(null);
     };
@@ -145,7 +149,7 @@ export default function App() {
   const handleShare = () => {
     const hash = encodeShareHash(sharePayloadFromState(state, viewMode));
     lastSharedHashRef.current = hash;
-    window.location.hash = hash;
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${hash}`);
     const url = `${window.location.origin}${window.location.pathname}${window.location.search}${hash}`;
     const showStatus = (next: 'copied' | 'url-only') => {
       setShareStatus(next);
@@ -167,6 +171,8 @@ export default function App() {
       floorplan, band, primary: state.primary, satellite: state.satellite, meshEnabled: state.meshEnabled,
       backhaulMode: state.backhaulMode, metrics, backhaul, calibrationByRoom: state.calibrationByRoom,
       optimizer: state.optimizer, comparingBefore: state.comparingBefore,
+      wallOverrideCount: Object.keys(state.wallOverrides).length,
+      customWallCount: state.customWalls.length,
     });
     const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -247,6 +253,7 @@ export default function App() {
             hoverRay={hoverRay}
             canUndo={state.wallHistory.length > 0}
             canResetWalls={Object.keys(state.wallOverrides).length > 0 || state.customWalls.length > 0}
+            customWallCount={state.customWalls.length}
             onDisplay={handleDisplay}
             onTogglePlaying={handleTogglePlaying}
             onMoveNode={handleMoveNode}

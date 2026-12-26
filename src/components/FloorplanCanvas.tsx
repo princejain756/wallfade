@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { Image as ImageIcon, Move, Pause, Pencil, Play, RotateCcw, Trash2, Undo2 } from 'lucide-react';
 import { FdtdWaveEngine, renderCompositeToRgba } from '../core/fdtdWave';
 import type { RoomMetric } from '../core/optimizer';
 import type { CoverageGrid, Floorplan, FreqBandGhz, Point2D, RouterNode, WallMaterial, WallSegment } from '../core/types';
 import {
-  DISPLAY_OPTIONS, WALL_MATERIALS, findRoomAt, findSocketAt, formatDbm, snapToPlan,
+  DISPLAY_OPTIONS, MAX_CUSTOM_WALLS, WALL_MATERIALS, clampToPlan, findRoomAt, findSocketAt, formatDbm, snapToPlan,
   type DisplayMode, type OptimizerSnapshot, type ServingRay, type ToolMode,
 } from '../state/studioState';
 import {
@@ -28,6 +28,7 @@ export interface FloorplanCanvasProps {
   hoverRay: ServingRay | null;
   canUndo: boolean;
   canResetWalls: boolean;
+  customWallCount: number;
   onDisplay: (mode: DisplayMode) => void;
   onTogglePlaying: () => void;
   onMoveNode: (nodeId: 'primary' | 'satellite', position: Point2D) => void;
@@ -41,7 +42,7 @@ export interface FloorplanCanvasProps {
   onPaintMaterialChange: (material: WallMaterial) => void;
 }
 
-interface DraftWall { start: Point2D; current: Point2D }
+interface DraftWall { start: Point2D; current: Point2D; pointerId: number }
 
 const SWATCH: Record<WallMaterial, string> = {
   concrete_rcc: '#1F2937',
@@ -75,7 +76,7 @@ function findWallAt(walls: WallSegment[], point: Point2D, maxDistanceM: number):
 export function FloorplanCanvas(props: FloorplanCanvasProps) {
   const {
     floorplan, nodes, band, displayCoverage, roomMetrics, displayMode, playing, isDark, toolMode,
-    paintMaterial, selectedRoomId, hoverRay, canUndo, canResetWalls,
+    paintMaterial, selectedRoomId, hoverRay, canUndo, canResetWalls, customWallCount,
     onMoveNode, onPaintWall, onAddWall, onUndoWall, onResetWalls, onSelectRoom, onHover,
     onToolModeChange, onPaintMaterialChange,
   } = props;
@@ -97,12 +98,24 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
   const snapSocketRef = useRef<string | null>(null);
   const hoveredNodeRef = useRef<'primary' | 'satellite' | null>(null);
   const lastHoverRef = useRef<Point2D | null>(null);
+  const kbNodeRef = useRef<'primary' | 'satellite'>('primary');
+  const kbWallIdxRef = useRef(0);
+  const [kbStatus, setKbStatus] = useState('');
 
   const [area, setArea] = useState({ w: 0, h: 0 });
   const [underlayUrl, setUnderlayUrl] = useState<string | null>(null);
   const [underlayName, setUnderlayName] = useState('');
   const [underlayOpacity, setUnderlayOpacity] = useState(0.45);
+  const [underlayError, setUnderlayError] = useState<string | null>(null);
   const underlayImgRef = useRef<HTMLImageElement | null>(null);
+
+  const cancelPendingMove = () => {
+    if (moveRafRef.current !== null) {
+      cancelAnimationFrame(moveRafRef.current);
+      moveRafRef.current = null;
+    }
+    pendingMoveRef.current = null;
+  };
 
   const aspect = floorplan.widthM / floorplan.heightM;
   const fitW = area.w > 40 && area.h > 40 ? Math.max(120, Math.min(area.w, area.h * aspect)) : 0;
@@ -138,7 +151,7 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
   }, [floorplan, nodes, band]);
 
   useEffect(() => () => {
-    if (moveRafRef.current !== null) cancelAnimationFrame(moveRafRef.current);
+    cancelPendingMove();
   }, []);
 
   useEffect(() => {
@@ -146,11 +159,13 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
   }, [props, fitW, fitH, underlayOpacity]);
 
   useEffect(() => {
+    cancelPendingMove();
     draftRef.current = null;
     dragRef.current = null;
     clickRef.current = null;
     snapSocketRef.current = null;
     lastHoverRef.current = null;
+    kbWallIdxRef.current = 0;
     dirtyRef.current = true;
   }, [toolMode, floorplan.id]);
 
@@ -161,9 +176,16 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
       return;
     }
     const image = new window.Image();
-    image.onload = () => { underlayImgRef.current = image; dirtyRef.current = true; };
+    image.onload = () => { underlayImgRef.current = image; setUnderlayError(null); dirtyRef.current = true; };
+    image.onerror = () => {
+      underlayImgRef.current = null;
+      setUnderlayUrl(null);
+      setUnderlayName('');
+      setUnderlayError('Could not load that image file. Try a valid PNG or JPG.');
+      dirtyRef.current = true;
+    };
     image.src = underlayUrl;
-    return () => { image.onload = null; };
+    return () => { image.onload = null; image.onerror = null; };
   }, [underlayUrl]);
 
   // Live 60 FPS loop: 3 FDTD substeps per frame, paused while hidden or paused.
@@ -610,8 +632,10 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
     }
     canvas.setPointerCapture(event.pointerId);
     const snapped = snapToPlan(world, floorplan);
-    draftRef.current = { start: snapped, current: snapped };
+    draftRef.current = { start: snapped, current: snapped, pointerId: event.pointerId };
     hoveredNodeRef.current = null;
+    lastHoverRef.current = null;
+    onHover(null);
     dirtyRef.current = true;
     event.preventDefault();
   };
@@ -621,6 +645,7 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
     const canvas = event.currentTarget;
     const drag = dragRef.current;
     if (drag) {
+      if (drag.pointerId !== event.pointerId) return;
       const socket = findSocketAt(floorplan, world, 0.35);
       snapSocketRef.current = socket ? socket.id : null;
       const target = socket ? socket.position : snapToPlan(world, floorplan);
@@ -638,6 +663,7 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
     }
     const draft = draftRef.current;
     if (draft) {
+      if (draft.pointerId !== event.pointerId) return;
       draft.current = snapToPlan(world, floorplan);
       dirtyRef.current = true;
       return;
@@ -665,8 +691,16 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
     const canvas = event.currentTarget;
     const { world, scale } = eventToWorld(event);
     if (dragRef.current) {
+      const drag = dragRef.current;
+      if (drag.pointerId !== event.pointerId) return;
+      cancelPendingMove();
       dragRef.current = null;
       snapSocketRef.current = null;
+      if (!cancelled) {
+        const socket = findSocketAt(floorplan, world, 0.35);
+        const target = socket ? socket.position : snapToPlan(world, floorplan);
+        latestRef.current.onMoveNode(drag.nodeId, target);
+      }
       try { canvas.releasePointerCapture(event.pointerId); } catch { /* pointer capture already released */ }
       canvas.style.cursor = toolMode === 'paint' ? 'crosshair' : 'grab';
       dirtyRef.current = true;
@@ -674,6 +708,7 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
     }
     if (draftRef.current) {
       const draft = draftRef.current;
+      if (draft.pointerId !== event.pointerId) return;
       draftRef.current = null;
       try { canvas.releasePointerCapture(event.pointerId); } catch { /* pointer capture already released */ }
       if (!cancelled) onAddWall(draft.start, snapToPlan(world, floorplan), paintMaterial);
@@ -690,6 +725,65 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
     }
   };
 
+  const handleCanvasKeyDown = (event: ReactKeyboardEvent<HTMLCanvasElement>) => {
+    const hasSatellite = nodes.some((node) => node.id === 'satellite');
+    if (event.key === '1') {
+      kbNodeRef.current = 'primary';
+      setKbStatus('Selected Node 1 (Router). Use arrow keys to nudge or brackets to snap sockets.');
+      return;
+    }
+    if (event.key === '2' && hasSatellite) {
+      kbNodeRef.current = 'satellite';
+      setKbStatus('Selected Node 2 (Mesh). Use arrow keys to nudge or brackets to snap sockets.');
+      return;
+    }
+    if (toolMode === 'paint') {
+      if (floorplan.walls.length === 0) return;
+      if (event.key === '[' || event.key === ']') {
+        event.preventDefault();
+        const delta = event.key === ']' ? 1 : -1;
+        kbWallIdxRef.current = (kbWallIdxRef.current + delta + floorplan.walls.length) % floorplan.walls.length;
+        const wall = floorplan.walls[kbWallIdxRef.current];
+        setKbStatus(`Focused wall ${kbWallIdxRef.current + 1} of ${floorplan.walls.length} (${wall.id}, ${wall.material}). Press Enter to paint as ${paintMaterial}.`);
+        return;
+      }
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        const wall = floorplan.walls[kbWallIdxRef.current % floorplan.walls.length];
+        if (wall) {
+          onPaintWall(wall.id, paintMaterial);
+          setKbStatus(`Painted wall ${wall.id} as ${paintMaterial}.`);
+        }
+      }
+      return;
+    }
+    const targetId: 'primary' | 'satellite' = kbNodeRef.current === 'satellite' && hasSatellite ? 'satellite' : 'primary';
+    const node = nodes.find((entry) => entry.id === targetId);
+    if (!node) return;
+    if (event.key === '[' || event.key === ']') {
+      if (floorplan.sockets.length === 0) return;
+      event.preventDefault();
+      const currentIdx = floorplan.sockets.findIndex((s) => Math.hypot(s.position.x - node.position.x, s.position.y - node.position.y) < 0.1);
+      const nextIdx = (currentIdx + (event.key === ']' ? 1 : -1) + floorplan.sockets.length) % floorplan.sockets.length;
+      const socket = floorplan.sockets[nextIdx];
+      onMoveNode(targetId, socket.position);
+      setKbStatus(`Moved ${targetId === 'primary' ? 'Node 1' : 'Node 2'} to ${socket.label}.`);
+      return;
+    }
+    const step = event.shiftKey ? 0.5 : 0.2;
+    let dx = 0;
+    let dy = 0;
+    if (event.key === 'ArrowLeft') dx = -step;
+    else if (event.key === 'ArrowRight') dx = step;
+    else if (event.key === 'ArrowUp') dy = -step;
+    else if (event.key === 'ArrowDown') dy = step;
+    else return;
+    event.preventDefault();
+    const next = clampToPlan({ x: node.position.x + dx, y: node.position.y + dy }, floorplan);
+    onMoveNode(targetId, next);
+    setKbStatus(`Moved ${targetId === 'primary' ? 'Node 1' : 'Node 2'} to ${next.x.toFixed(1)} m, ${next.y.toFixed(1)} m.`);
+  };
+
   const handlePointerLeave = () => {
     if (dragRef.current || draftRef.current) return;
     hoveredNodeRef.current = null;
@@ -702,7 +796,11 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
-    if (file.type !== 'image/png' && file.type !== 'image/jpeg') return;
+    if (file.type !== 'image/png' && file.type !== 'image/jpeg') {
+      setUnderlayError('Only PNG and JPG floorplan images are supported.');
+      return;
+    }
+    setUnderlayError(null);
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -710,12 +808,20 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
         setUnderlayName(file.name);
       }
     };
+    reader.onerror = () => {
+      underlayImgRef.current = null;
+      setUnderlayUrl(null);
+      setUnderlayName('');
+      setUnderlayError('Could not read that image file.');
+      dirtyRef.current = true;
+    };
     reader.readAsDataURL(file);
   };
 
   const removeUnderlay = () => {
     setUnderlayUrl(null);
     setUnderlayName('');
+    setUnderlayError(null);
     underlayImgRef.current = null;
     dirtyRef.current = true;
   };
@@ -742,7 +848,7 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
           ))}
           <span className="hidden h-3 w-px bg-hairline md:inline-block" aria-hidden="true" />
           <span className="hidden items-center gap-1 whitespace-nowrap md:inline-flex">
-            <span className="h-[4px] w-[10px] rounded-[1px] bg-[#1F2937]" aria-hidden="true" /> RCC
+            <span className="h-[4px] w-[10px] rounded-[1px] bg-[#1F2937] dark:bg-[#64748B]" aria-hidden="true" /> RCC
           </span>
           <span className="hidden items-center gap-1 whitespace-nowrap md:inline-flex">
             <span className="h-[4px] w-[10px] rounded-[1px] bg-[#D97706]" aria-hidden="true" /> Door
@@ -785,26 +891,35 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
 
       <div
         ref={areaRef}
-        className={`relative flex min-h-0 flex-1 items-center justify-center px-3 pt-14 sm:px-5 sm:pt-14 max-sm:pb-2 ${toolMode === 'paint' ? 'pb-[148px] sm:pb-[112px]' : 'pb-[72px] sm:pb-[68px]'}`}
+        className={`relative flex min-h-0 flex-1 items-center justify-center px-3 pt-[96px] sm:px-5 sm:pt-14 max-sm:pb-2 ${toolMode === 'paint' ? 'pb-[148px] sm:pb-[112px]' : 'pb-[72px] sm:pb-[68px]'}`}
       >
         <div
-          className="panel-shadow relative overflow-hidden rounded-[4px] border border-hairline bg-panel"
+          className="panel-shadow box-content relative overflow-hidden rounded-[4px] border border-hairline bg-panel"
           style={{ width: fitW > 0 ? fitW : undefined, height: fitH > 0 ? fitH : undefined }}
         >
           <canvas
             ref={canvasRef}
+            tabIndex={0}
             role="application"
-            aria-label={`Interactive 2D RF floorplan for ${floorplan.name}. Drag router pucks, or paint walls in Paint Wall mode.`}
-            className={`block h-full w-full touch-none select-none ${toolMode === 'paint' ? 'cursor-crosshair' : 'cursor-default'}`}
+            aria-label={`Interactive 2D RF floorplan for ${floorplan.name}. Drag router pucks, use arrow keys or brackets to move nodes, or press Enter in Paint Wall mode to repaint walls.`}
+            className={`block h-full w-full touch-none select-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-crest ${toolMode === 'paint' ? 'cursor-crosshair' : 'cursor-default'}`}
+            onKeyDown={handleCanvasKeyDown}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={(event) => endPointer(event, false)}
             onPointerCancel={(event) => endPointer(event, true)}
             onPointerLeave={handlePointerLeave}
           />
+          <p className="sr-only" aria-live="polite">{kbStatus}</p>
           {underlayUrl && (
             <div className="pointer-events-none absolute right-2 top-2 rounded-[5px] border border-hairline bg-panel/90 px-2 py-1 text-[10px] font-medium text-muted">
               Underlay · {underlayName || 'floorplan image'} · {Math.round(underlayOpacity * 100)}%
+            </div>
+          )}
+          {underlayError && (
+            <div role="alert" className="absolute left-2 top-2 flex items-center gap-2 rounded-[5px] border border-weak/50 bg-panel/95 px-2.5 py-1 text-[10.5px] font-medium text-weak">
+              <span>{underlayError}</span>
+              <button type="button" onClick={() => setUnderlayError(null)} className="text-muted hover:text-ink" aria-label="Dismiss image error">×</button>
             </div>
           )}
         </div>
@@ -830,12 +945,17 @@ export function FloorplanCanvas(props: FloorplanCanvasProps) {
                   <span
                     aria-hidden="true"
                     className={`h-[9px] w-[9px] shrink-0 rounded-[2px] ${material.value === 'open_doorway' ? 'border border-dashed border-muted bg-transparent' : ''}`}
-                    style={material.value === 'open_doorway' ? undefined : { backgroundColor: SWATCH[material.value] }}
+                    style={material.value === 'open_doorway' ? undefined : { backgroundColor: isDark && material.value === 'concrete_rcc' ? '#64748B' : SWATCH[material.value] }}
                   />
                   {material.short}
                 </button>
               );
             })}
+            {customWallCount >= MAX_CUSTOM_WALLS && (
+              <span role="status" className="px-1.5 text-[10px] font-medium text-weak">
+                Max {MAX_CUSTOM_WALLS} custom walls reached (Undo or Reset Walls to add more).
+              </span>
+            )}
           </div>
         )}
 

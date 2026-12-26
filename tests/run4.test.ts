@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { QUALITY_LEGEND, gradeComposite, heatColor, qualityColor } from '../src/components/canvasDraw';
 import { buildRfReportMarkdown, reportFileName } from '../src/core/reportExport';
+import { FdtdWaveEngine } from '../src/core/fdtdWave';
+import { getFurnitureForPreset } from '../src/core/furnitureLayout';
 import { getPreset } from '../src/core/presets';
 import { evaluateCoverageGrid, traceRayBudget } from '../src/core/rfEngine';
 import {
@@ -8,9 +10,9 @@ import {
 } from '../src/core/scene3d';
 import type { CoverageGrid, WallSegment } from '../src/core/types';
 import {
-  addCustomWall, applyOptimizer, buildFloorplan, buildNodes, createStudioState, formatDbm, formatSigned,
-  getLiveBackhaul, measureStudio, moveNode, parseCalibration, setBand, setCalibration, setDisplayMode,
-  setOptimizerMode, setWallMaterial,
+  MAX_CUSTOM_WALLS, addCustomWall, applyOptimizer, buildFloorplan, buildNodes, createStudioState, formatDbm, formatSigned,
+  getLiveBackhaul, measureStudio, moveNode, parseCalibration, setBackhaulMode, setBand, setCalibration, setDisplayMode,
+  setMeshEnabled, setOptimizerMode, setWallMaterial, toggleCompareBefore,
 } from '../src/state/studioState';
 import {
   decodeShareHash, encodeShareHash, sharePayloadFromState, studioStateFromShare,
@@ -397,5 +399,138 @@ describe('regression guards (perf, optimizer, share custom walls, calibration)',
   it('parses pasted dBm strings without truncating units', () => {
     expect(parseCalibration('-67.5 dBm')).toBe(-67.5);
     expect(parseCalibration('−67 dBm')).toBe(-67);
+  });
+});
+
+describe('Codex gpt-6.3-astra & dual audit regression suite', () => {
+  it('global 2-Node Mesh pair search beats greedy on Mivan 2BHK 5 GHz Cat6', () => {
+    let state = setOptimizerMode(createStudioState('mivan-2bhk'), 'mesh');
+    state = setBackhaulMode(state, 'wired');
+    const opt = applyOptimizer(state);
+    expect(opt.optimizer).not.toBeNull();
+    expect(opt.optimizer!.after.minRoomRssiDbm).toBeGreaterThan(-57.0);
+    expect(opt.optimizer!.after.meanRoomMbps).toBeGreaterThan(805);
+    expect(opt.optimizer!.bestSocketId).toBe('living-sideboard');
+  });
+
+  it('rejects malformed, degenerate, duplicate, preset-colliding, overlapping, and oversized #s= share URLs', () => {
+    const encodeJson = (value: unknown) => `#s=${Buffer.from(JSON.stringify(value), 'utf8').toString('base64url')}`;
+    const base = {
+      p: 'mivan-2bhk', b: 5, v: '2d', d: 'hybrid', x: 1, y: 1, s: null, m: false, h: 'wireless', w: {},
+    };
+    // Zero-length custom wall used to crash rfEngine with RangeError.
+    expect(decodeShareHash(encodeJson({ ...base, c: [['custom-1', 1, 1, 1, 1, 'brick']] }))).toBeNull();
+    // Sub-0.25 m custom wall.
+    expect(decodeShareHash(encodeJson({ ...base, c: [['custom-1', 1, 1, 1.1, 1, 'brick']] }))).toBeNull();
+    // Duplicate custom wall ID.
+    expect(decodeShareHash(encodeJson({
+      ...base,
+      c: [['custom-1', 1, 1, 2, 1, 'brick'], ['custom-1', 1, 2, 2, 2, 'glass']],
+    }))).toBeNull();
+    // Collides with preset wall ID.
+    expect(decodeShareHash(encodeJson({ ...base, c: [['living-hall-west', 1, 1, 2, 1, 'brick']] }))).toBeNull();
+    // Overlapping mesh nodes (< 0.15 m separation).
+    expect(decodeShareHash(encodeJson({ ...base, m: true, s: [1, 1] }))).toBeNull();
+    expect(decodeShareHash(encodeJson({ ...base, m: true, s: [1.05, 1] }))).toBeNull();
+    // Exceeds MAX_CUSTOM_WALLS.
+    const tooMany = Array.from({ length: MAX_CUSTOM_WALLS + 1 }, (_, i) => [
+      `custom-${i + 1}`, 1, 1 + (i % 5) * 0.5, 2, 1 + (i % 5) * 0.5, 'glass',
+    ]);
+    expect(decodeShareHash(encodeJson({ ...base, c: tooMany }))).toBeNull();
+    // Oversized raw hash.
+    expect(decodeShareHash(`#s=${'A'.repeat(16385)}`)).toBeNull();
+  });
+
+  it('advances customWallSeq past restored IDs so subsequent custom walls never collide', () => {
+    const withWall = addCustomWall(createStudioState('mivan-2bhk'), { x: 2, y: 1 }, { x: 3, y: 1 }, 'brick');
+    const decoded = decodeShareHash(encodeShareHash(sharePayloadFromState(withWall, '2d')))!;
+    const restored = studioStateFromShare(decoded);
+    const second = addCustomWall(restored, { x: 2, y: 2 }, { x: 3, y: 2 }, 'glass');
+    expect(second.customWalls.map((w) => w.id)).toEqual(['custom-1', 'custom-2']);
+  });
+
+  it('rejects NaN coordinates, enforces MAX_CUSTOM_WALLS, and keeps mesh separation >= 0.15 m', () => {
+    const start = createStudioState('mivan-2bhk');
+    expect(moveNode(start, 'primary', { x: Number.NaN, y: 1 })).toBe(start);
+    expect(addCustomWall(start, { x: Number.NaN, y: 1 }, { x: 2, y: 2 }, 'brick')).toBe(start);
+
+    // Near the last socket (10.32, 7.0); setMeshEnabled must pick a different socket >= 0.15 m away.
+    const nearLast = moveNode(start, 'primary', { x: 10.3, y: 7.0 });
+    const meshed = setMeshEnabled(nearLast, true);
+    expect(meshed.satellite).not.toBeNull();
+    expect(Math.hypot(meshed.satellite!.x - meshed.primary.x, meshed.satellite!.y - meshed.primary.y)).toBeGreaterThanOrEqual(0.15);
+
+    let capped = createStudioState('open-loft');
+    for (let i = 0; i < MAX_CUSTOM_WALLS + 5; i += 1) {
+      capped = addCustomWall(capped, { x: 1, y: 1 + (i % 10) * 0.5 }, { x: 2, y: 1 + (i % 10) * 0.5 }, 'glass');
+    }
+    expect(capped.customWalls).toHaveLength(MAX_CUSTOM_WALLS);
+    expect(decodeShareHash(encodeShareHash(sharePayloadFromState(capped, '2d')))).not.toBeNull();
+  });
+
+  it('merges split collinear walls so attenuation is not doubled in either RF path', () => {
+    const single: WallSegment[] = [{ id: 'whole', start: { x: 2, y: 2 }, end: { x: 6, y: 2 }, material: 'brick' }];
+    const split: WallSegment[] = [
+      { id: 'left', start: { x: 2, y: 2 }, end: { x: 4, y: 2 }, material: 'brick' },
+      { id: 'right', start: { x: 4, y: 2 }, end: { x: 6, y: 2 }, material: 'brick' },
+    ];
+    const tx = { id: 'primary', position: { x: 1, y: 2 } };
+    const rx = { x: 7, y: 2 };
+    const exactWhole = traceRayBudget(tx, rx, single, 5).finalRssiDbm;
+    const exactSplit = traceRayBudget(tx, rx, split, 5).finalRssiDbm;
+    expect(exactSplit).toBeCloseTo(exactWhole, 9);
+
+    const planBase = {
+      id: 'collinear', name: 'Collinear', description: 'test', widthM: 8, heightM: 4,
+      rooms: [], sockets: [], defaultRouter: tx,
+    };
+    const gridWhole = evaluateCoverageGrid({ ...planBase, walls: single }, [tx], 5, 8, 1);
+    const gridSplit = evaluateCoverageGrid({ ...planBase, walls: split }, [tx], 5, 8, 1);
+    expect(gridSplit.rssiDbm[6]).toBeCloseTo(gridWhole.rssiDbm[6], 6);
+  });
+
+  it('preserves user-drawn custom solid walls across preset open_doorway segments in FDTD', () => {
+    const base = getPreset('open-loft');
+    const custom = { id: 'custom-1', start: { x: 6, y: 2.4 }, end: { x: 6, y: 4.3 }, material: 'concrete_rcc' as const };
+    const engine = new FdtdWaveEngine({ ...base, walls: [...base.walls, custom] }, [base.defaultRouter], 5);
+    const cx = Math.floor((6 / base.widthM) * engine.width);
+    const cy = Math.floor((3.3 / base.heightM) * engine.height);
+    expect(engine.slowness[cy * engine.width + cx]).toBeGreaterThan(1.5);
+  });
+
+  it('isolates phone calibration readings by frequency band and formats zero cleanly', () => {
+    let state = setCalibration(createStudioState('mivan-2bhk'), 'study', '-91.4');
+    state = setBand(state, 2.4);
+    expect(state.calibrationByRoom).toEqual({});
+    state = setBand(state, 5);
+    expect(state.calibrationByRoom.study).toBe('-91.4');
+    expect(formatDbm(0)).toBe('0.0');
+    expect(formatSigned(0.02, 0)).toBe('0');
+  });
+
+  it('clarifies Compare Before scope, Before Mbps, 20 MHz / +20 dBm radio model, and 0.0 dBm in report export', () => {
+    let state = setBand(createStudioState('concrete-3bhk'), 2.4);
+    state = setOptimizerMode(state, 'mesh');
+    state = toggleCompareBefore(applyOptimizer(state));
+    state = setCalibration(state, 'living', '0');
+    const floorplan = buildFloorplan(state);
+    const metrics = measureStudio(floorplan, buildNodes(state), state.band).metrics;
+    const backhaul = getLiveBackhaul(state);
+    const md = buildRfReportMarkdown({
+      floorplan, band: state.band, primary: state.primary, satellite: state.satellite,
+      meshEnabled: state.meshEnabled, backhaulMode: state.backhaulMode, metrics, backhaul,
+      calibrationByRoom: state.calibrationByRoom, optimizer: state.optimizer, comparingBefore: state.comparingBefore,
+      generatedAt: new Date('2026-12-26T00:00:00Z'),
+    });
+    expect(md).toContain('20 MHz, 2\u00d72, +20 dBm EIRP');
+    expect(md).toContain('Before (Mbps)');
+    expect(md).toContain('Scope: Active **Before placement**');
+    expect(md).toContain('Predictions below reflect the active **Before placement**');
+    expect(md).toContain('| 0.0 |');
+    expect(md).not.toContain('| +0.0 |');
+  });
+
+  it('uses Object.hasOwn in getFurnitureForPreset', () => {
+    expect(getFurnitureForPreset('toString')).toEqual([]);
   });
 });

@@ -1,6 +1,9 @@
 import { getPreset } from '../core/presets';
 import type { FreqBandGhz, Point2D, WallMaterial, WallSegment } from '../core/types';
-import { createStudioState, type BackhaulMode, type DisplayMode, type StudioState } from './studioState';
+import {
+  MAX_CUSTOM_WALLS, MIN_CUSTOM_WALL_LENGTH_M, MIN_NODE_SEPARATION_M, createStudioState,
+  type BackhaulMode, type DisplayMode, type StudioState,
+} from './studioState';
 
 export type ViewMode = '2d' | '3d';
 
@@ -64,7 +67,7 @@ function readPoint(value: unknown, widthM: number, heightM: number): Point2D | n
 }
 
 export function encodeShareHash(payload: SharePayload): string {
-  const customWalls = (payload.customWalls ?? []).map((wall) => [
+  const customWalls = (payload.customWalls ?? []).slice(0, MAX_CUSTOM_WALLS).map((wall) => [
     wall.id,
     Math.round(wall.start.x * 1000) / 1000,
     Math.round(wall.start.y * 1000) / 1000,
@@ -93,7 +96,7 @@ export function decodeShareHash(hash: string): SharePayload | null {
   const trimmed = hash.startsWith('#') ? hash : `#${hash}`;
   if (!trimmed.startsWith(HASH_PREFIX)) return null;
   const encoded = trimmed.slice(HASH_PREFIX.length);
-  if (encoded.length === 0) return null;
+  if (encoded.length === 0 || encoded.length > 16384) return null;
   const json = decodeBase64Url(encoded);
   if (json === null) return null;
   let parsed: unknown;
@@ -133,6 +136,7 @@ export function decodeShareHash(hash: string): SharePayload | null {
   // A mesh flag without a satellite (or a stray satellite on a single-router link) is inconsistent.
   if (parsed.m && !satellite) return null;
   if (!parsed.m && satellite) return null;
+  if (satellite && Math.hypot(primary.x - satellite.x, primary.y - satellite.y) < MIN_NODE_SEPARATION_M) return null;
 
   if (!isRecord(parsed.w)) return null;
   const presetWallIds = new Set(preset.walls.map((wall) => wall.id));
@@ -144,14 +148,17 @@ export function decodeShareHash(hash: string): SharePayload | null {
 
   const customWalls: WallSegment[] = [];
   if (parsed.c !== undefined) {
-    if (!Array.isArray(parsed.c) || parsed.c.length > 64) return null;
+    if (!Array.isArray(parsed.c) || parsed.c.length > MAX_CUSTOM_WALLS) return null;
+    const seenWallIds = new Set(presetWallIds);
     for (const entry of parsed.c) {
       if (!Array.isArray(entry) || entry.length !== 6) return null;
       const [id, x1, y1, x2, y2, material] = entry;
-      if (typeof id !== 'string' || !id || !isWallMaterial(material)) return null;
+      if (typeof id !== 'string' || !id || id.length > 64 || seenWallIds.has(id) || !isWallMaterial(material)) return null;
       const start = readPoint({ x: x1, y: y1 }, preset.widthM, preset.heightM);
       const end = readPoint({ x: x2, y: y2 }, preset.widthM, preset.heightM);
       if (!start || !end) return null;
+      if (Math.hypot(end.x - start.x, end.y - start.y) < MIN_CUSTOM_WALL_LENGTH_M) return null;
+      seenWallIds.add(id);
       customWalls.push({ id, start, end, material });
     }
   }
@@ -189,6 +196,12 @@ export function sharePayloadFromState(state: StudioState, viewMode: ViewMode): S
 
 export function studioStateFromShare(payload: SharePayload): StudioState {
   const base = createStudioState(payload.presetId);
+  const customWalls = (payload.customWalls ?? []).map((wall) => ({ ...wall, start: { ...wall.start }, end: { ...wall.end } }));
+  let maxSeq = 0;
+  for (const wall of customWalls) {
+    const match = /^custom-(\d+)$/.exec(wall.id);
+    if (match) maxSeq = Math.max(maxSeq, Number(match[1]));
+  }
   return {
     ...base,
     band: payload.band,
@@ -198,6 +211,7 @@ export function studioStateFromShare(payload: SharePayload): StudioState {
     meshEnabled: payload.meshEnabled,
     backhaulMode: payload.backhaulMode,
     wallOverrides: { ...payload.wallOverrides },
-    customWalls: (payload.customWalls ?? []).map((wall) => ({ ...wall, start: { ...wall.start }, end: { ...wall.end } })),
+    customWalls,
+    customWallSeq: maxSeq + 1,
   };
 }

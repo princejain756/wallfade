@@ -1,5 +1,5 @@
 import { getMaterialMeta } from '../core/materials';
-import { optimizeDualMesh, optimizeSingleRouter } from '../core/optimizer';
+import { optimizeDualMeshPair, optimizeSingleRouter } from '../core/optimizer';
 import type { CoverageMetrics, RoomMetric } from '../core/optimizer';
 import { getPreset } from '../core/presets';
 import { evaluateCoverageGrid, rssiToMbps, traceRayBudget } from '../core/rfEngine';
@@ -7,6 +7,10 @@ import type {
   BackhaulLink, BackhaulStatus, CoverageGrid, Floorplan, FreqBandGhz, Point2D, PowerSocket,
   QualityBand, RayBudget, RouterNode, WallHit, WallMaterial, WallSegment,
 } from '../core/types';
+
+export const MAX_CUSTOM_WALLS = 64;
+export const MIN_CUSTOM_WALL_LENGTH_M = 0.25;
+export const MIN_NODE_SEPARATION_M = 0.15;
 
 export type DisplayMode = 'hybrid' | 'heatmap' | 'waves';
 export type ToolMode = 'drag' | 'paint';
@@ -76,6 +80,7 @@ export interface StudioState {
   paintMaterial: WallMaterial;
   selectedRoomId: string | null;
   calibrationByRoom: Record<string, string>;
+  calibrationByBand: Partial<Record<FreqBandGhz, Record<string, string>>>;
   optimizer: OptimizerSnapshot | null;
   comparingBefore: boolean;
 }
@@ -151,6 +156,7 @@ export function createStudioState(presetId = 'mivan-2bhk'): StudioState {
     paintMaterial: 'concrete_rcc',
     selectedRoomId: null,
     calibrationByRoom: {},
+    calibrationByBand: {},
     optimizer: null,
     comparingBefore: false,
   };
@@ -285,7 +291,9 @@ export function switchPreset(state: StudioState, presetId: string): StudioState 
 
 export function setBand(state: StudioState, band: FreqBandGhz): StudioState {
   if (band === state.band) return state;
-  return { ...state, band, optimizer: null, comparingBefore: false };
+  const calibrationByBand = { ...state.calibrationByBand, [state.band]: { ...state.calibrationByRoom } };
+  const calibrationByRoom = { ...(calibrationByBand[band] ?? {}) };
+  return { ...state, band, calibrationByBand, calibrationByRoom, optimizer: null, comparingBefore: false };
 }
 
 export function setDisplayMode(state: StudioState, displayMode: DisplayMode): StudioState {
@@ -309,6 +317,7 @@ export function setSelectedRoom(state: StudioState, selectedRoomId: string | nul
 }
 
 export function moveNode(state: StudioState, nodeId: 'primary' | 'satellite', position: Point2D): StudioState {
+  if (!Number.isFinite(position.x) || !Number.isFinite(position.y)) return state;
   if (nodeId === 'satellite' && (!state.meshEnabled || !state.satellite)) return state;
   const floorplan = buildFloorplan(state);
   const next = clampToPlan(position, floorplan);
@@ -316,7 +325,7 @@ export function moveNode(state: StudioState, nodeId: 'primary' | 'satellite', po
   if (Math.abs(next.x - current.x) < 1e-6 && Math.abs(next.y - current.y) < 1e-6) return state;
   if (state.meshEnabled && state.satellite) {
     const other = nodeId === 'primary' ? state.satellite : state.primary;
-    if (Math.hypot(next.x - other.x, next.y - other.y) < 0.15) return state;
+    if (Math.hypot(next.x - other.x, next.y - other.y) < MIN_NODE_SEPARATION_M) return state;
   }
   return {
     ...state,
@@ -335,7 +344,7 @@ export function setMeshEnabled(state: StudioState, enabled: boolean): StudioStat
   if (state.meshEnabled) return state;
   const floorplan = buildFloorplan(state);
   const candidates = floorplan.sockets.filter((socket) =>
-    Math.abs(socket.position.x - state.primary.x) > 1e-6 || Math.abs(socket.position.y - state.primary.y) > 1e-6);
+    Math.hypot(socket.position.x - state.primary.x, socket.position.y - state.primary.y) >= MIN_NODE_SEPARATION_M);
   // Default to the last powered socket so the far-corner backhaul trap is visible before optimizing.
   const chosen = candidates.length > 0 ? candidates[candidates.length - 1] : null;
   return {
@@ -369,10 +378,9 @@ export function applyOptimizer(state: StudioState): StudioState {
   };
   try {
     if (state.meshEnabled) {
-      const single = optimizeSingleRouter(floorplan, state.band);
-      const dual = optimizeDualMesh(floorplan, single.bestSocket, state.band, state.backhaulMode);
+      const dual = optimizeDualMeshPair(floorplan, state.band, state.backhaulMode);
       const afterPlacement: PlacementSnapshot = {
-        primary: { ...single.bestSocket.position },
+        primary: { ...dual.primarySocket.position },
         satellite: { ...dual.satelliteNode.position },
         meshEnabled: true,
       };
@@ -387,18 +395,14 @@ export function applyOptimizer(state: StudioState): StudioState {
       const beforeWorst = getWorstRoom(before);
       const after = measureStudio(floorplan, buildNodes({ ...state, ...afterPlacement }), state.band).metrics;
       const afterWorst = getWorstRoom(after);
-      const primaryMoved = !samePos(beforePlacement.primary, afterPlacement.primary);
-      const recommendation = primaryMoved
-        ? dual.recommendation.replace(/^Keep the primary at\b/, 'Place primary at')
-        : dual.recommendation;
       return {
         ...state, ...afterPlacement, comparingBefore: false,
         optimizer: {
           mode: 'mesh', band: state.band, beforePlacement, afterPlacement, before, after,
           beforeWorstRoomId: beforeWorst.roomId, afterWorstRoomId: afterWorst.roomId,
-          bestSocketId: single.bestSocket.id, satelliteSocketId: dual.satelliteSocket.id,
-          bestSocketLabel: single.bestSocket.label, satelliteSocketLabel: dual.satelliteSocket.label,
-          recommendation, backhaulMode: state.backhaulMode,
+          bestSocketId: dual.primarySocket.id, satelliteSocketId: dual.satelliteSocket.id,
+          bestSocketLabel: dual.primarySocket.label, satelliteSocketLabel: dual.satelliteSocket.label,
+          recommendation: dual.recommendation, backhaulMode: state.backhaulMode,
         },
       };
     }
@@ -418,7 +422,10 @@ export function applyOptimizer(state: StudioState): StudioState {
     const after = single.after;
     const afterWorst = getWorstRoom(after);
     const gainDb = after.minRoomRssiDbm - before.minRoomRssiDbm;
-    const recommendation = `Place the router at ${single.bestSocket.label}. Worst-room signal changes from ${formatDbm(before.minRoomRssiDbm)} to ${formatDbm(after.minRoomRssiDbm)} dBm (${formatSigned(gainDb)} dB). Route the ONT Ethernet cable to this powered socket; confirm with an on-site survey.`;
+    const primaryMoved = !samePos(beforePlacement.primary, afterPlacement.primary);
+    const recommendation = primaryMoved && gainDb < -0.05
+      ? `Snap the router from its unpowered spot to ${single.bestSocket.label}. Worst-room signal changes from ${formatDbm(before.minRoomRssiDbm)} to ${formatDbm(after.minRoomRssiDbm)} dBm (${formatSigned(gainDb)} dB) to use a real powered wall socket; confirm with an on-site survey.`
+      : `Place the router at ${single.bestSocket.label}. Worst-room signal changes from ${formatDbm(before.minRoomRssiDbm)} to ${formatDbm(after.minRoomRssiDbm)} dBm (${formatSigned(gainDb)} dB). Route the ONT Ethernet cable to this powered socket; confirm with an on-site survey.`;
     return {
       ...state, ...afterPlacement, comparingBefore: false,
       optimizer: {
@@ -482,10 +489,12 @@ export function setWallMaterial(state: StudioState, wallId: string, material: Wa
 }
 
 export function addCustomWall(state: StudioState, start: Point2D, end: Point2D, material: WallMaterial): StudioState {
+  if (state.customWalls.length >= MAX_CUSTOM_WALLS) return state;
+  if (![start.x, start.y, end.x, end.y].every(Number.isFinite)) return state;
   const floorplan = buildFloorplan(state);
   const a = snapToPlan(start, floorplan);
   const b = snapToPlan(end, floorplan);
-  if (Math.hypot(b.x - a.x, b.y - a.y) < 0.25) return state;
+  if (!(Math.hypot(b.x - a.x, b.y - a.y) >= MIN_CUSTOM_WALL_LENGTH_M)) return state;
   const wall: WallSegment = {
     id: `custom-${state.customWallSeq}`,
     start: { x: a.x, y: a.y },
@@ -520,7 +529,8 @@ export function setCalibration(state: StudioState, roomId: string, raw: string):
   const calibrationByRoom = { ...state.calibrationByRoom };
   if (raw.trim() === '') delete calibrationByRoom[roomId];
   else calibrationByRoom[roomId] = raw;
-  return { ...state, calibrationByRoom };
+  const calibrationByBand = { ...state.calibrationByBand, [state.band]: calibrationByRoom };
+  return { ...state, calibrationByRoom, calibrationByBand };
 }
 
 export function parseCalibration(raw: string | undefined): number | null {
@@ -569,10 +579,13 @@ export function findSocketAt(floorplan: Floorplan, point: Point2D, maxDistanceM:
 }
 
 export function formatDbm(value: number, digits = 1): string {
+  const eps = 0.5 * 10 ** -digits;
+  if (Math.abs(value) < eps) return (0).toFixed(digits);
   return `${value < 0 ? '\u2212' : '+'}${Math.abs(value).toFixed(digits)}`;
 }
 
 export function formatSigned(value: number, digits = 1): string {
-  if (Math.abs(value) < 0.05) return `0.${'0'.repeat(digits)}`;
+  const eps = 0.5 * 10 ** -digits;
+  if (Math.abs(value) < eps) return (0).toFixed(digits);
   return `${value > 0 ? '+' : '\u2212'}${Math.abs(value).toFixed(digits)}`;
 }

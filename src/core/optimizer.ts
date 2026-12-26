@@ -50,6 +50,10 @@ export interface DualMeshResult {
   recommendation: string;
 }
 
+export interface DualMeshPairResult extends DualMeshResult {
+  primarySocket: PowerSocket;
+}
+
 function measure(floorplan: Floorplan, nodes: RouterNode[], freqGhz: FreqBandGhz): {
   metrics: CoverageMetrics; coverage: CoverageGrid;
 } {
@@ -140,15 +144,64 @@ export function optimizeDualMesh(floorplan: Floorplan, primarySocket: PowerSocke
       || (candidate.backhaul.status === best.backhaul.status && better(candidate.metrics, best.metrics))) best = candidate;
   }
   const explanation = backhaulMode === 'wired'
-    ? 'Run Cat6 Ethernet to this socket for wired backhaul. The weak-link RF reading is diagnostic only; the model assumes a 1 Gbps cable link.'
+    ? 'Run Cat6 Ethernet to this socket for wired backhaul. The RF reading is diagnostic only; the model assumes a 1 Gbps cable link.'
     : best.backhaul.status === 'choked'
-      ? 'Wireless backhaul is choked by the concrete path. Access signal alone cannot fix it; run Cat6 or choose a clearer hallway socket.'
+      ? (traceRayBudget(primary, best.socket.position, floorplan.walls, freqGhz).hitWalls.some((h) => h.material === 'concrete_rcc')
+        ? 'Wireless backhaul is choked by the concrete path. Access signal alone cannot fix it; run Cat6 or choose a clearer hallway socket.'
+        : 'Wireless backhaul is choked along this path. Access signal alone cannot fix it; run Cat6 or choose a clearer hallway socket.')
       : `Wireless backhaul is ${best.backhaul.status}; satellite goodput is capped by the measured link capacity. Keep the corridor path clear.`;
   return {
     before, after: best.metrics, satelliteSocket: best.socket, satelliteNode: best.node,
     backhaulRssiDbm: best.backhaul.rssiDbm, backhaulStatus: best.backhaul.status,
     coverage: best.coverage, roomDeltas: deltas(before, best.metrics),
     recommendation: `Keep the primary at ${primaryPower.label} and add Node 2 at ${best.socket.label}. ${explanation}`,
+  };
+}
+
+export function optimizeDualMeshPair(floorplan: Floorplan, freqGhz: FreqBandGhz,
+  backhaulMode: 'wireless' | 'wired'): DualMeshPairResult {
+  if (floorplan.sockets.length < 2) throw new Error('At least two powered sockets are required');
+  const before = measure(floorplan, [floorplan.defaultRouter], freqGhz).metrics;
+  const rank: Record<BackhaulStatus, number> = { healthy: 2, degraded: 1, choked: 0 };
+  let best: {
+    primarySocket: PowerSocket;
+    socket: PowerSocket;
+    node: RouterNode;
+    metrics: CoverageMetrics;
+    coverage: CoverageGrid;
+    backhaul: CoverageGrid['backhaulLinks'][number];
+    primary: RouterNode;
+  } | undefined;
+  for (const primarySocket of floorplan.sockets) {
+    const primary: RouterNode = {
+      id: 'primary', position: primarySocket.position, txPowerDbm: floorplan.defaultRouter.txPowerDbm,
+    };
+    for (const socket of floorplan.sockets) {
+      if (socket.id === primarySocket.id) continue;
+      if (Math.hypot(socket.position.x - primarySocket.position.x, socket.position.y - primarySocket.position.y) < 0.15) continue;
+      const node: RouterNode = { id: 'satellite', position: socket.position, parentId: primary.id, backhaulMode };
+      const result = measure(floorplan, [primary, node], freqGhz);
+      const backhaul = result.coverage.backhaulLinks.find((link) => link.nodeId === node.id)!;
+      if (!best
+        || rank[backhaul.status] > rank[best.backhaul.status]
+        || (backhaul.status === best.backhaul.status && better(result.metrics, best.metrics))) {
+        best = { primarySocket, socket, node, ...result, backhaul, primary };
+      }
+    }
+  }
+  if (!best) throw new Error('At least two powered sockets are required');
+  const explanation = backhaulMode === 'wired'
+    ? 'Run Cat6 Ethernet to this socket for wired backhaul. The RF reading is diagnostic only; the model assumes a 1 Gbps cable link.'
+    : best.backhaul.status === 'choked'
+      ? (traceRayBudget(best.primary, best.socket.position, floorplan.walls, freqGhz).hitWalls.some((h) => h.material === 'concrete_rcc')
+        ? 'Wireless backhaul is choked by the concrete path. Access signal alone cannot fix it; run Cat6 or choose a clearer hallway socket.'
+        : 'Wireless backhaul is choked along this path. Access signal alone cannot fix it; run Cat6 or choose a clearer hallway socket.')
+      : `Wireless backhaul is ${best.backhaul.status}; satellite goodput is capped by the measured link capacity. Keep the corridor path clear.`;
+  return {
+    before, after: best.metrics, primarySocket: best.primarySocket, satelliteSocket: best.socket, satelliteNode: best.node,
+    backhaulRssiDbm: best.backhaul.rssiDbm, backhaulStatus: best.backhaul.status,
+    coverage: best.coverage, roomDeltas: deltas(before, best.metrics),
+    recommendation: `Place Node 1 at ${best.primarySocket.label} and Node 2 at ${best.socket.label}. ${explanation}`,
   };
 }
 

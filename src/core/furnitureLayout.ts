@@ -41,5 +41,5 @@ const PRESET_FURNITURE: Readonly<Record<string, ReadonlyArray<FurniturePlacement
 };
 
 export function getFurnitureForPreset(presetId: string): FurniturePlacement[] {
-  return [...(PRESET_FURNITURE[presetId] ?? [])];
+  return Object.hasOwn(PRESET_FURNITURE, presetId) ? [...PRESET_FURNITURE[presetId]] : [];
 }

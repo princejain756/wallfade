@@ -165,7 +165,12 @@ describe('Run 1 acceptance invariants', () => {
       if (id === satellite.id) expect(grid.mbps[index]).toBeLessThanOrEqual(link.capacityMbps + .001);
     });
     const wired = evaluateCoverageGrid(plan, [plan.defaultRouter, { ...satellite, backhaulMode: 'wired' }], 5, 12, 10);
-    expect(Math.max(...wired.mbps)).toBeGreaterThan(Math.max(...grid.mbps.filter((_, index) => grid.bestNodeIds[index] === satellite.id)));
+    const satIndices = grid.bestNodeIds.map((id, index) => (id === satellite.id ? index : -1)).filter((index) => index >= 0);
+    expect(satIndices.length).toBeGreaterThan(0);
+    const maxWirelessSat = Math.max(...satIndices.map((index) => grid.mbps[index]));
+    const maxWiredSat = Math.max(...satIndices.map((index) => wired.mbps[index]));
+    expect(maxWiredSat).toBeGreaterThan(link.capacityMbps + 50);
+    expect(maxWiredSat).toBeGreaterThan(maxWirelessSat);
     expect(wired.backhaulLinks.every(link => link.status === 'healthy')).toBe(true);
   });
 

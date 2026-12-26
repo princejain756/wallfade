@@ -61,7 +61,34 @@ const BACKHAUL_ARC_COLOR: Readonly<Record<BackhaulStatus, string>> = {
 };
 
 const modelPromiseCache = new Map<FurnitureAssetKey, Promise<THREE.Group | null>>();
+const loadedTemplates = new Map<FurnitureAssetKey, THREE.Group>();
 let sharedGltfLoader: GLTFLoader | null = null;
+let mountedRenderers = 0;
+let modelCacheGeneration = 0;
+
+function disposeAllObjectResources(root: THREE.Object3D): void {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+  const texKeys = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap', 'bumpMap', 'alphaMap'] as const;
+  root.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (mesh.geometry) geometries.add(mesh.geometry);
+    const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+    if (Array.isArray(mat)) mat.forEach((m) => materials.add(m));
+    else if (mat) materials.add(mat);
+  });
+  materials.forEach((mat) => {
+    const record = mat as unknown as Record<string, unknown>;
+    for (const key of texKeys) {
+      const value = record[key];
+      if (value instanceof THREE.Texture) textures.add(value);
+    }
+    mat.dispose();
+  });
+  textures.forEach((tex) => tex.dispose());
+  geometries.forEach((geo) => geo.dispose());
+}
 
 function getGltfLoader(): GLTFLoader {
   if (!sharedGltfLoader) {
@@ -77,12 +104,18 @@ function getGltfLoader(): GLTFLoader {
 function loadModelTemplate(asset: FurnitureAssetKey): Promise<THREE.Group | null> {
   const existing = modelPromiseCache.get(asset);
   if (existing) return existing;
+  const gen = modelCacheGeneration;
   const promise = new Promise<THREE.Group | null>((resolve) => {
     try {
       getGltfLoader().load(
         `${import.meta.env.BASE_URL}models/${asset}.glb`,
         (gltf) => {
           const root = gltf.scene;
+          if (gen !== modelCacheGeneration) {
+            disposeAllObjectResources(root);
+            resolve(null);
+            return;
+          }
           root.traverse((child) => {
             const mesh = child as THREE.Mesh;
             if (mesh.isMesh) {
@@ -90,6 +123,7 @@ function loadModelTemplate(asset: FurnitureAssetKey): Promise<THREE.Group | null
               mesh.receiveShadow = true;
             }
           });
+          loadedTemplates.set(asset, root);
           resolve(root);
         },
         undefined,
@@ -326,6 +360,8 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       return;
     }
     setWebglError(null);
+    mountedRenderers += 1;
+    let contextLost = false;
 
     const size = { w: Math.max(1, container.clientWidth), h: Math.max(1, container.clientHeight) };
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -873,10 +909,10 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       const plan = latestRef.current.floorplan;
       const rooms = plan.rooms;
       const anchorOverrides = ROOM_BADGE_ANCHORS[plan.id];
-      const visible: Array<{ el: HTMLDivElement; sx: number; sy: number }> = [];
+      const items: Array<{ el: HTMLDivElement; sx: number; sy: number; hw: number; hh: number }> = [];
       const minX = size.w < 540 ? 64 : 52;
       const maxX = Math.max(minX, size.w - minX);
-      const minY = size.w < 640 ? 74 : 58;
+      const minY = size.w < 640 ? 96 : 58;
       const maxY = Math.max(minY, size.w < 640 ? size.h - 102 : size.h - 76);
       for (const room of rooms) {
         const el = badgeEls.current.get(room.id);
@@ -895,30 +931,12 @@ export function Apartment3DView(props: Apartment3DViewProps) {
           el.style.opacity = '0';
           continue;
         }
-        const sx = Math.max(minX, Math.min(maxX, (projected.x * 0.5 + 0.5) * size.w));
+        const hw = Math.max(36, (el.offsetWidth || 120) / 2);
+        const hh = Math.max(10, (el.offsetHeight || 24) / 2);
+        const sx = Math.max(Math.min(maxX, Math.max(minX, hw + 4)), Math.min(size.w - hw - 4, (projected.x * 0.5 + 0.5) * size.w));
         const sy = Math.max(minY, Math.min(maxY, (-projected.y * 0.5 + 0.5) * size.h));
-        visible.push({ el, sx, sy });
+        items.push({ el, sx, sy, hw, hh });
       }
-      visible.sort((a, b) => a.sy - b.sy);
-      const xThresh = size.w < 540 ? 96 : 140;
-      for (let i = 0; i < visible.length; i += 1) {
-        for (let j = i + 1; j < visible.length; j += 1) {
-          if (Math.abs(visible[i].sx - visible[j].sx) < xThresh && visible[j].sy - visible[i].sy < 24) {
-            const pushed = visible[i].sy + 24;
-            if (pushed <= maxY) {
-              visible[j].sy = pushed;
-            } else {
-              visible[j].sy = maxY;
-              visible[i].sy = Math.max(minY, visible[j].sy - 24);
-            }
-          }
-        }
-      }
-      for (const badge of visible) {
-        badge.el.style.opacity = '1';
-        badge.el.style.transform = `translate(${badge.sx.toFixed(1)}px, ${badge.sy.toFixed(1)}px) translate(-50%, -50%)`;
-      }
-      // Project Node 1 / Node 2 router labels cleanly above each physical 3D node.
       for (const node of latestRef.current.nodes) {
         const nel = nodeBadgeEls.current.get(node.id);
         if (!nel) continue;
@@ -928,12 +946,12 @@ export function Apartment3DView(props: Apartment3DViewProps) {
           nel.style.opacity = '0';
           continue;
         }
-        const nx = Math.max(46, Math.min(size.w - 46, (projected.x * 0.5 + 0.5) * size.w));
+        const hw = Math.max(32, (nel.offsetWidth || 96) / 2);
+        const hh = Math.max(9, (nel.offsetHeight || 20) / 2);
+        const nx = Math.max(hw + 4, Math.min(size.w - hw - 4, (projected.x * 0.5 + 0.5) * size.w));
         const ny = Math.max(minY, Math.min(maxY, (-projected.y * 0.5 + 0.5) * size.h));
-        nel.style.opacity = '1';
-        nel.style.transform = `translate(${nx.toFixed(1)}px, ${ny.toFixed(1)}px) translate(-50%, -50%)`;
+        items.push({ el: nel, sx: nx, sy: ny, hw, hh });
       }
-      // Project Before ghost pill if router moved.
       const gEl = ghostBadgeRef.current;
       const opt = latestRef.current.optimizer;
       const pri = latestRef.current.nodes.find((n) => n.id === 'primary');
@@ -942,10 +960,11 @@ export function Apartment3DView(props: Apartment3DViewProps) {
           projected.set(opt.beforePlacement.primary.x, 0.62, opt.beforePlacement.primary.y).project(camera);
           const onScreen = projected.z < 1 && projected.x > -1.15 && projected.x < 1.15 && projected.y > -1.15 && projected.y < 1.15;
           if (onScreen) {
-            const gx = Math.max(48, Math.min(size.w - 48, (projected.x * 0.5 + 0.5) * size.w));
+            const hw = Math.max(24, (gEl.offsetWidth || 58) / 2);
+            const hh = Math.max(9, (gEl.offsetHeight || 20) / 2);
+            const gx = Math.max(hw + 4, Math.min(size.w - hw - 4, (projected.x * 0.5 + 0.5) * size.w));
             const gy = Math.max(minY, Math.min(maxY, (-projected.y * 0.5 + 0.5) * size.h));
-            gEl.style.opacity = '1';
-            gEl.style.transform = `translate(${gx.toFixed(1)}px, ${gy.toFixed(1)}px) translate(-50%, -50%)`;
+            items.push({ el: gEl, sx: gx, sy: gy, hw, hh });
           } else {
             gEl.style.opacity = '0';
           }
@@ -953,12 +972,50 @@ export function Apartment3DView(props: Apartment3DViewProps) {
           gEl.style.opacity = '0';
         }
       }
+      items.sort((a, b) => a.sy - b.sy);
+      // Top-down separation pass using measured badge dimensions.
+      for (let i = 0; i < items.length; i += 1) {
+        for (let j = i + 1; j < items.length; j += 1) {
+          const minGapY = items[i].hh + items[j].hh + 4;
+          if (Math.abs(items[i].sx - items[j].sx) < items[i].hw + items[j].hw + 4 && items[j].sy - items[i].sy < minGapY) {
+            items[j].sy = items[i].sy + minGapY;
+          }
+        }
+      }
+      // Bottom-up clamp pass to keep every separated pill inside [minY, maxY].
+      for (let i = items.length - 1; i >= 0; i -= 1) {
+        if (items[i].sy > maxY) items[i].sy = maxY;
+        for (let j = i - 1; j >= 0; j -= 1) {
+          const minGapY = items[i].hh + items[j].hh + 4;
+          if (Math.abs(items[i].sx - items[j].sx) < items[i].hw + items[j].hw + 4 && items[i].sy - items[j].sy < minGapY) {
+            items[j].sy = Math.max(minY, items[i].sy - minGapY);
+          }
+        }
+      }
+      for (const badge of items) {
+        badge.el.style.opacity = '1';
+        badge.el.style.transform = `translate(${badge.sx.toFixed(1)}px, ${badge.sy.toFixed(1)}px) translate(-50%, -50%)`;
+      }
     };
+
+    const onContextLost = (event: Event) => {
+      event.preventDefault();
+      contextLost = true;
+      setWebglError('WebGL context was lost. Switch to 2D Studio or reload to continue.');
+    };
+    const onContextRestored = () => {
+      contextLost = false;
+      setWebglError(null);
+      rebuildRef.current = true;
+      heatTexture.needsUpdate = true;
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
 
     let raf = 0;
     const tick = (now: number) => {
       raf = requestAnimationFrame(tick);
-      if (document.hidden) return;
+      if (document.hidden || contextLost) return;
       if (rebuildRef.current) {
         rebuildRef.current = false;
         rebuildWorld();
@@ -998,6 +1055,8 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       disposed = true;
       cancelAnimationFrame(raf);
       observer.disconnect();
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       controls.removeEventListener('start', onControlStart);
@@ -1010,6 +1069,14 @@ export function Apartment3DView(props: Apartment3DViewProps) {
       pmrem.dispose();
       if (renderer.domElement.parentElement === container) container.removeChild(renderer.domElement);
       renderer.dispose();
+      try { renderer.forceContextLoss(); } catch { /* context already released */ }
+      mountedRenderers = Math.max(0, mountedRenderers - 1);
+      if (mountedRenderers === 0) {
+        modelCacheGeneration += 1;
+        loadedTemplates.forEach((tpl) => disposeAllObjectResources(tpl));
+        loadedTemplates.clear();
+        modelPromiseCache.clear();
+      }
       apiRef.current = { goToPreset: () => {}, setAutoOrbit: () => {} };
     };
   }, [props.floorplan.id]);
@@ -1057,7 +1124,7 @@ export function Apartment3DView(props: Apartment3DViewProps) {
         </div>
       ) : (
         <>
-          <div className="pointer-events-none absolute inset-x-4 top-3 z-10 flex items-start justify-between gap-3">
+          <div className="pointer-events-none absolute inset-x-4 top-3 z-10 flex flex-wrap items-start justify-between gap-2">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[6px] border border-hairline bg-panel/85 px-2.5 py-1.5 text-[10.5px] font-medium text-muted backdrop-blur-[2px]">
               {QUALITY_LEGEND.map((entry) => (
                 <span key={entry.label} className="numeral inline-flex items-center gap-1.5 whitespace-nowrap">
@@ -1150,10 +1217,10 @@ export function Apartment3DView(props: Apartment3DViewProps) {
                     className={`flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-semibold shadow-[0_2px_8px_rgba(8,12,18,0.28)] ${
                       isPrimary
                         ? 'border-crest bg-panel/95 text-crest'
-                        : 'border-emerald-400/70 bg-panel/95 text-emerald-400'
+                        : 'border-emerald-700/60 bg-panel/95 text-emerald-700 dark:border-emerald-400/70 dark:text-emerald-400'
                     }`}
                   >
-                    <span className={`h-[5px] w-[5px] rounded-full ${isPrimary ? 'bg-crest' : 'bg-emerald-400'}`} aria-hidden="true" />
+                    <span className={`h-[5px] w-[5px] rounded-full ${isPrimary ? 'bg-crest' : 'bg-emerald-700 dark:bg-emerald-400'}`} aria-hidden="true" />
                     {isPrimary ? 'Node 1 · Router' : 'Node 2 · Mesh'}
                   </div>
                 </div>
@@ -1164,11 +1231,29 @@ export function Apartment3DView(props: Apartment3DViewProps) {
               className="absolute left-0 top-0 select-none whitespace-nowrap opacity-0"
               style={{ willChange: 'transform' }}
             >
-              <div className="flex items-center gap-1 rounded-full border border-rose-400/70 bg-panel/95 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-rose-400 shadow-[0_2px_8px_rgba(8,12,18,0.28)]">
-                <span className="h-[5px] w-[5px] rounded-full bg-rose-400" aria-hidden="true" />
+              <div className="flex items-center gap-1 rounded-full border border-weak/70 bg-panel/95 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-weak shadow-[0_2px_8px_rgba(8,12,18,0.28)]">
+                <span className="h-[5px] w-[5px] rounded-full bg-weak" aria-hidden="true" />
                 Before
               </div>
             </div>
+          </div>
+
+          <div
+            role="group"
+            aria-label="Move router to powered socket (keyboard)"
+            className="sr-only focus-within:not-sr-only focus-within:absolute focus-within:left-4 focus-within:top-16 focus-within:z-30 focus-within:flex focus-within:flex-wrap focus-within:gap-1 focus-within:rounded-[8px] focus-within:border focus-within:border-hairline focus-within:bg-panel/95 focus-within:p-2"
+          >
+            <span className="w-full text-[10px] font-medium text-muted">Snap Node 1 to socket</span>
+            {floorplan.sockets.map((socket) => (
+              <button
+                key={socket.id}
+                type="button"
+                onClick={() => props.onMoveNode?.('primary', socket.position)}
+                className="rounded-[4px] border border-hairline bg-seg px-2 py-0.5 text-[10px] font-medium text-ink hover:bg-panel"
+              >
+                {socket.label}
+              </button>
+            ))}
           </div>
 
           <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-3">

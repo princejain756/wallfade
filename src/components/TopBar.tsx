@@ -131,6 +131,8 @@ export function SelfTestModal({ open, result, onClose, onRerun }: SelfTestModalP
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
@@ -138,7 +140,7 @@ export function SelfTestModal({ open, result, onClose, onRerun }: SelfTestModalP
     closeBtnRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key === 'Tab' && dialogRef.current) {
@@ -162,7 +164,7 @@ export function SelfTestModal({ open, result, onClose, onRerun }: SelfTestModalP
       window.removeEventListener('keydown', onKeyDown);
       openerRef.current?.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   return (
     <div

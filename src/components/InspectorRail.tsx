@@ -1,6 +1,6 @@
 import { Activity, Cable, Crosshair, Download, RotateCcw, Wifi } from 'lucide-react';
 import type { CoverageMetrics } from '../core/optimizer';
-import { rssiToQuality } from '../core/rfEngine';
+import { getBandChannelWidthMhz, rssiToQuality } from '../core/rfEngine';
 import type { Floorplan } from '../core/types';
 import {
   formatDbm, formatSigned, qualityLabel,
@@ -34,9 +34,9 @@ export interface InspectorRailProps {
 }
 
 function backhaulStatusMeta(status: 'healthy' | 'degraded' | 'choked', isDark: boolean): { label: string; color: string } {
-  if (status === 'healthy') return { label: 'Healthy', color: isDark ? '#34D399' : '#059669' };
-  if (status === 'degraded') return { label: 'Degraded', color: isDark ? '#FBBF24' : '#D97706' };
-  return { label: 'Choked', color: isDark ? '#F87171' : '#DC2626' };
+  if (status === 'healthy') return { label: 'Healthy', color: isDark ? '#34D399' : '#047857' };
+  if (status === 'degraded') return { label: 'Degraded', color: isDark ? '#FBBF24' : '#B45309' };
+  return { label: 'Choked', color: isDark ? '#F87171' : '#B91C1C' };
 }
 
 export function InspectorRail({
@@ -49,6 +49,12 @@ export function InspectorRail({
   const afterWorst = optimizer?.after.rooms.find((room) => room.roomId === optimizer.afterWorstRoomId) ?? null;
   const beforeWorstAfter = optimizer ? (optimizer.after.rooms.find((room) => room.roomId === optimizer.beforeWorstRoomId) ?? null) : null;
   const gain = optimizer ? optimizer.after.minRoomRssiDbm - optimizer.before.minRoomRssiDbm : 0;
+  const primaryMoved = optimizer
+    ? Math.hypot(
+      optimizer.afterPlacement.primary.x - optimizer.beforePlacement.primary.x,
+      optimizer.afterPlacement.primary.y - optimizer.beforePlacement.primary.y,
+    ) > 0.05
+    : false;
   const meshReady = floorplan.sockets.length >= 2;
   const activeMetric = metrics.rooms.find((room) => room.roomId === activeRoomId) ?? metrics.rooms[0];
   const sameWorstRoom = optimizer !== null && optimizer.beforeWorstRoomId === optimizer.afterWorstRoomId && beforeWorst !== null && afterWorst !== null;
@@ -108,8 +114,8 @@ export function InspectorRail({
               <p className="text-[12px] font-semibold leading-snug tracking-[-0.01em] text-ink">
                 {optimizer.mode === 'mesh'
                   ? `Place Node 1 at ${optimizer.bestSocketLabel}`
-                  : gain > 0.05
-                    ? `Move router to ${optimizer.bestSocketLabel}`
+                  : primaryMoved
+                    ? (gain < -0.05 ? `Snap router to ${optimizer.bestSocketLabel}` : `Move router to ${optimizer.bestSocketLabel}`)
                     : `Keep router at ${optimizer.bestSocketLabel}`}
               </p>
               <div className="mt-1.5 flex items-baseline justify-between gap-2">
@@ -118,10 +124,15 @@ export function InspectorRail({
                   <span className="text-[12px] font-normal text-muted" aria-hidden="true">{'\u2192'}</span>
                   <span className="numeral" style={{ color: qualityColor(afterWorst.rssiDbm, isDark) }}>{formatDbm(afterWorst.rssiDbm)} dBm</span>
                 </div>
-                <span className="numeral font-mono text-[11.5px] font-semibold" style={{ color: gain >= 0 ? (isDark ? '#34D399' : '#059669') : (isDark ? '#F87171' : '#DC2626') }}>
+                <span className="numeral font-mono text-[11.5px] font-semibold" style={{ color: gain >= 0 ? (isDark ? '#34D399' : '#047857') : (isDark ? '#F87171' : '#B91C1C') }}>
                   {formatSigned(gain)} dB
                 </span>
               </div>
+              {optimizer.mode === 'single' && primaryMoved && gain < -0.05 && (
+                <p className="mt-1 text-[10px] leading-snug text-muted">
+                  Cost of snapping from an unpowered spot onto the best powered wall socket.
+                </p>
+              )}
               <p className="numeral mt-1.5 font-mono text-[10px] leading-snug text-muted">
                 {sameWorstRoom
                   ? <>{afterWorst.name} · Mean {Math.round(optimizer.before.meanRoomMbps)} {'\u2192'} {Math.round(optimizer.after.meanRoomMbps)} Mbps</>
@@ -231,7 +242,7 @@ export function InspectorRail({
         <section aria-labelledby="coverage-title" className="border-t border-hairline px-4 py-3">
           <div className="mb-1.5 flex items-baseline justify-between gap-2">
             <h2 id="coverage-title" className="text-[12.5px] font-semibold tracking-[-0.01em] text-ink">Room Coverage</h2>
-            <span className="numeral font-mono text-[9.5px] text-muted">Wi-Fi 6 · {state.band} GHz · 80 MHz · 2×2</span>
+            <span className="numeral font-mono text-[9.5px] text-muted">Wi-Fi 6 ({state.band} GHz, {getBandChannelWidthMhz(state.band)} MHz, 2×2)</span>
           </div>
           <table className="w-full border-collapse text-[11px]">
             <thead>
@@ -256,7 +267,7 @@ export function InspectorRail({
                     <td className="py-[7px] pr-2">
                       <button
                         type="button"
-                        onClick={() => onSelectRoom(room.roomId)}
+                        onClick={(event) => { event.stopPropagation(); onSelectRoom(room.roomId); }}
                         aria-pressed={selected}
                         title={`Select ${room.name} for the physics console`}
                         className="block w-full whitespace-nowrap text-left text-[11px] font-medium text-ink"

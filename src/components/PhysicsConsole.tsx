@@ -23,9 +23,9 @@ export interface PhysicsConsoleProps {
 }
 
 function deltaTone(absDelta: number, isDark: boolean): { color: string; label: string } {
-  if (absDelta <= 3) return { color: isDark ? '#34D399' : '#059669', label: 'Within ±3 dB' };
-  if (absDelta <= 6) return { color: isDark ? '#FBBF24' : '#D97706', label: 'Drifting 3 to 6 dB' };
-  return { color: isDark ? '#F87171' : '#DC2626', label: 'Off by more than 6 dB' };
+  if (absDelta <= 3) return { color: isDark ? '#34D399' : '#047857', label: 'Within ±3 dB' };
+  if (absDelta <= 6) return { color: isDark ? '#FBBF24' : '#B45309', label: 'Drifting 3 to 6 dB' };
+  return { color: isDark ? '#F87171' : '#B91C1C', label: 'Off by more than 6 dB' };
 }
 
 export function PhysicsConsole({
@@ -62,7 +62,7 @@ export function PhysicsConsole({
 
       {!open && (
         <p className="numeral mt-1 pl-5 font-mono text-[10px] text-muted">
-          {targetRoomName}: {formatDbm(budget.finalRssiDbm)} dBm · {budget.hitWalls.length} {budget.hitWalls.length === 1 ? 'wall' : 'walls'} · Phone calibration
+          {raySource === 'hover' ? `Hover (${consoleRay.point.x.toFixed(1)} m, ${consoleRay.point.y.toFixed(1)} m)` : targetRoomName}: {formatDbm(budget.finalRssiDbm)} dBm · {budget.hitWalls.length} {budget.hitWalls.length === 1 ? 'wall' : 'walls'} · Phone calibration
         </p>
       )}
 
@@ -212,7 +212,7 @@ export function PhysicsConsole({
           Illustrative 2D FDTD wave propagation paired with deterministic ITU-R P.2040-3 ray-cast dBm math. Animated waves are a scalar visual aid, not a GHz-resolved electromagnetic simulation, in both 2D Studio and 3D Cutaway.
         </p>
         <p className="mt-0.5">
-          ±4 dB model uncertainty · +23 dBm EIRP · Synthetic apartment losses, not a site survey. Runs locally, no uploads.
+          ±4 dB model uncertainty · {formatSigned(budget.txPowerDbm, 0)} dBm EIRP · Synthetic apartment losses, not a site survey. Runs locally, no uploads.
         </p>
       </footer>
     </section>

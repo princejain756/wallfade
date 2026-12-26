@@ -54,10 +54,10 @@ export function qualityColor(rssiDbm: number, isDark = false): string {
     if (rssiDbm >= -80) return '#FB923C';
     return '#F87171';
   }
-  if (rssiDbm >= -60) return '#059669';
+  if (rssiDbm >= -60) return '#047857';
   if (rssiDbm >= -70) return '#B45309';
-  if (rssiDbm >= -80) return '#EA580C';
-  return '#DC2626';
+  if (rssiDbm >= -80) return '#C2410C';
+  return '#B91C1C';
 }
 
 const smoothedGridCache = new WeakMap<CoverageGrid, Float32Array>();
@@ -239,7 +239,7 @@ export interface WallStyle {
 export function wallStyle(material: WallMaterial, isDark: boolean): WallStyle {
   switch (material) {
     case 'concrete_rcc':
-      return { color: '#1F2937', glow: 'rgba(31,41,55,0.25)', width: 5.5 };
+      return { color: isDark ? '#64748B' : '#1F2937', glow: isDark ? 'rgba(100,116,139,0.28)' : 'rgba(31,41,55,0.25)', width: 5.5 };
     case 'brick':
       return { color: isDark ? '#C2703A' : '#B45309', glow: 'rgba(180,83,9,0.22)', width: 4.6 };
     case 'plasterboard':
